@@ -1,0 +1,64 @@
+// POST /api/telecaller/leads/:id/recovery-whatsapp
+// Track1 §7.3. Sends the chesa_recovery_v1 template after 4 failed call
+// attempts and starts the 60-day dormant clock if no reply within 7 days
+// (reply-checker cron will set dormant_since — see cron/recoveryScanner.js).
+
+import { sendWhatsAppTemplate } from '../../../utils/whatsappClient.js';
+
+const promiseQuery = (pool, sql, params = []) =>
+  new Promise((resolve, reject) => {
+    pool.query(sql, params, (err, rows) => (err ? reject(err) : resolve(rows)));
+  });
+
+export const sendRecoveryWhatsapp = async (req, res) => {
+  const oppId = Number(req.params.id);
+  if (!Number.isInteger(oppId)) {
+    return res.status(400).json({ success: false, message: 'Invalid lead id' });
+  }
+
+  // Pull phone + name from SAP-cached fields. For now we accept them from
+  // the request body so the frontend (which already has them in context)
+  // doesn't trigger an extra SAP call.
+  const { phone, dentistName, telecallerName, equipmentInterest } = req.body || {};
+  if (!phone) {
+    return res.status(422).json({ success: false, message: 'phone is required' });
+  }
+
+  try {
+    const { messageId, dryRun } = await sendWhatsAppTemplate({
+      to: phone,
+      templateName: 'chesa_recovery_v1',
+      languageCode: 'en',
+      variables: [
+        dentistName || 'Doctor',
+        telecallerName || req.user?.username || 'Chesa Team',
+        equipmentInterest || 'dental equipment',
+      ],
+    });
+
+    await promiseQuery(
+      req.db.telecaller,
+      `INSERT INTO whatsapp_messages
+         (opportunity_doc_entry, phone, template_name, message_type, whatsapp_message_id, payload)
+       VALUES (?, ?, 'chesa_recovery_v1', 'recovery', ?, ?)`,
+      [oppId, phone, messageId || null, JSON.stringify(req.body)],
+    );
+
+    await promiseQuery(
+      req.db.telecaller,
+      `INSERT INTO lead_attempts
+         (opportunity_doc_entry, attempt_type, attempt_number, outcome, attempted_by, notes)
+       VALUES (?, 'whatsapp_recovery', 1, 'no_response', ?, 'Recovery WhatsApp sent')`,
+      [oppId, req.user?.username || 'system'],
+    );
+
+    res.status(201).json({
+      success: true,
+      message: dryRun ? 'Recovery WhatsApp queued (dry-run)' : 'Recovery WhatsApp sent',
+      data: { messageId, dryRun: !!dryRun },
+    });
+  } catch (err) {
+    console.error('sendRecoveryWhatsapp error:', err.response?.data || err.message);
+    res.status(500).json({ success: false, message: err.message });
+  }
+};

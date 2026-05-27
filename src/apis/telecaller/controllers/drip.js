@@ -1,0 +1,106 @@
+// Drip-sequence endpoints (Track1 §6, §8 Day 4).
+//
+//   POST /api/telecaller/drip/enter/:id  — start a drip track for a lead
+//   POST /api/telecaller/drip/exit/:id   — manual exit (reason required)
+//
+// The actual message-sending loop is a cron job — see cron/dripEngine.js.
+// That job reads drip_sequence_state rows where next_message_at <= now and
+// status = 'active', calls the WhatsApp client, then advances the index.
+
+const promiseQuery = (pool, sql, params = []) =>
+  new Promise((resolve, reject) => {
+    pool.query(sql, params, (err, rows) => (err ? reject(err) : resolve(rows)));
+  });
+
+// Per-track delay schedules (in days). Day 0 is "first message sent now".
+// Length of array also serves as the "track completed" sentinel.
+export const TRACK_CADENCE_DAYS = {
+  '1_month':       [0, 1, 2, 3, 6, 9, 12, 15, 17],
+  '3_month':       [0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80, 85, 90],
+  '6_plus_month':  [0, 14, 28, 42, 56, 70, 84, 98, 112, 126, 140, 154, 168],
+};
+
+const TIMELINE_TO_TRACK = {
+  '1_month': '1_month',
+  '3_month': '3_month',
+  '6_plus_month': '6_plus_month',
+};
+
+export const enterDrip = async (req, res) => {
+  const oppId = Number(req.params.id);
+  const { timelineBucket, track: explicitTrack } = req.body || {};
+
+  if (!Number.isInteger(oppId)) {
+    return res.status(400).json({ success: false, message: 'Invalid lead id' });
+  }
+  const track = explicitTrack || TIMELINE_TO_TRACK[timelineBucket];
+  if (!track || !TRACK_CADENCE_DAYS[track]) {
+    return res.status(422).json({
+      success: false,
+      message: 'A valid track or timelineBucket is required',
+      validTracks: Object.keys(TRACK_CADENCE_DAYS),
+    });
+  }
+
+  try {
+    // Upsert — re-entry on the same lead resets the index.
+    await promiseQuery(
+      req.db.telecaller,
+      `INSERT INTO drip_sequence_state
+         (opportunity_doc_entry, track, current_message_index, next_message_at, status)
+       VALUES (?, ?, 0, NOW(), 'active')
+       ON DUPLICATE KEY UPDATE
+         track = VALUES(track),
+         current_message_index = 0,
+         next_message_at = NOW(),
+         status = 'active',
+         exited_at = NULL,
+         exit_reason = NULL`,
+      [oppId, track],
+    );
+
+    await promiseQuery(
+      req.db.telecaller,
+      `UPDATE lead_extensions SET first_call_route = 'drip_info' WHERE opportunity_doc_entry = ?`,
+      [oppId],
+    );
+
+    res.status(201).json({
+      success: true,
+      message: 'Lead entered drip track',
+      data: { opportunityDocEntry: oppId, track },
+    });
+  } catch (err) {
+    console.error('enterDrip error:', err.message);
+    res.status(500).json({ success: false, message: err.message });
+  }
+};
+
+export const exitDrip = async (req, res) => {
+  const oppId = Number(req.params.id);
+  const { reason, status = 'exited_manual' } = req.body || {};
+
+  if (!Number.isInteger(oppId)) {
+    return res.status(400).json({ success: false, message: 'Invalid lead id' });
+  }
+  if (!reason) {
+    return res.status(422).json({ success: false, message: 'reason is required for manual exit' });
+  }
+
+  try {
+    const result = await promiseQuery(
+      req.db.telecaller,
+      `UPDATE drip_sequence_state
+         SET status = ?, exited_at = NOW(), exit_reason = ?
+       WHERE opportunity_doc_entry = ? AND status = 'active'`,
+      [status, reason, oppId],
+    );
+    if (!result.affectedRows) {
+      return res.status(404).json({ success: false, message: 'No active drip found for lead' });
+    }
+    res.json({ success: true, message: 'Drip exited', data: { opportunityDocEntry: oppId, status, reason } });
+  } catch (err) {
+    console.error('exitDrip error:', err.message);
+    res.status(500).json({ success: false, message: err.message });
+  }
+};

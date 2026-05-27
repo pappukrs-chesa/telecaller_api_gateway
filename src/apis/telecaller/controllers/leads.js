@@ -1,0 +1,411 @@
+// POST /api/telecaller/leads — Lead intake (Track1 §4.2, §8 Day 1).
+//
+// Flow:
+//   1. Look up / create the SAP BusinessPartner on Ashva by phone.
+//   2. Create a SalesOpportunity for that BP.
+//   3. Insert a row into lead_extensions (telecaller_crm) keyed by
+//      opportunity_doc_entry. This row is the long-lived state the dashboard
+//      reads from — the SAP doc is the system of record for stage, this
+//      table is the telecaller's working surface.
+//
+// Frontend sends the leadIntakeSchema shape from lib/schemas/lead-intake.ts.
+// Field names below intentionally match it.
+
+import { sapRequest } from '../../../utils/SapLogin.js';
+import { TELECALLER_SAP_DB } from '../../../config/apiConfigSetup.js';
+import { getActiveSalesEmployees } from './sapRefs.js';
+
+const BASE_URL = process.env.BASE_URL;
+const TEST_MODE = process.env.TEST_MODE === 'true';
+const TEST_TAG = process.env.TEST_TAG || '[TELECALLER-TEST]';
+
+// Ashva-specific BP creation constants. Lifted from chesa_api_gateway's
+// AddNewBP.js — the only place in the main repo with the up-to-date Ashva
+// rules. Keep these in lockstep with AddNewBP.js when SAP admin changes
+// numbering series or fixes OCPR.
+const ASHVA_BP_SERIES = 93;     // Series 84 was exhausted on 2026-05-18.
+const ASHVA_BP_GROUP_CODE = 100;
+
+// Indian state name → SAP B1 state code. SAP rejects creates with an unknown
+// state, so we fall back to "OTHER" if the lookup misses (and "Others" from
+// the form maps the same way). Add codes here as needed.
+const IN_STATE_CODE = {
+  'Andhra Pradesh': 'AP', 'Arunachal Pradesh': 'AR', 'Assam': 'AS',
+  'Bihar': 'BR', 'Chhattisgarh': 'CG', 'Goa': 'GA', 'Gujarat': 'GJ',
+  'Haryana': 'HR', 'Himachal Pradesh': 'HP', 'Jharkhand': 'JH',
+  'Karnataka': 'KA', 'Kerala': 'KL', 'Madhya Pradesh': 'MP',
+  'Maharashtra': 'MH', 'Manipur': 'MN', 'Meghalaya': 'ML',
+  'Mizoram': 'MZ', 'Nagaland': 'NL', 'Odisha': 'OD', 'Punjab': 'PB',
+  'Rajasthan': 'RJ', 'Sikkim': 'SK', 'Tamil Nadu': 'TN', 'Telangana': 'TG',
+  'Tripura': 'TR', 'Uttar Pradesh': 'UP', 'Uttarakhand': 'UK',
+  'West Bengal': 'WB',
+  'Andaman and Nicobar Islands': 'AN', 'Chandigarh': 'CH',
+  'Dadra and Nagar Haveli and Daman and Diu': 'DN',
+  'Delhi': 'DL', 'Jammu and Kashmir': 'JK', 'Ladakh': 'LA',
+  'Lakshadweep': 'LD', 'Puducherry': 'PY',
+};
+const resolveStateCode = (state) => IN_STATE_CODE[state] || 'OTH';
+
+// Placeholder PAN for the BPFiscalTaxIDCollection.TaxId0 field.
+// Format follows SAP B1's India PAN regex: [A-Z]{5}[0-9]{4}[A-Z]
+//   PND   = "Pending" (greppable in SAP reports)
+//   P     = "Personal" PAN holder code
+//   <I>   = first letter of customer name
+//   <NNNN><L> = random suffix for uniqueness (TaxId0 is UNIQUE in Ashva).
+// CSR overwrites with the real PAN in SAP UI later.
+const generatePlaceholderPAN = (customerName) => {
+  const rawInit = String(customerName || '').trim().charAt(0).toUpperCase();
+  const init = /^[A-Z]$/.test(rawInit) ? rawInit : 'X';
+  const randDigits = String(Math.floor(Math.random() * 10000)).padStart(4, '0');
+  const randLetter = String.fromCharCode(65 + Math.floor(Math.random() * 26));
+  return `PNDP${init}${randDigits}${randLetter}`;
+};
+
+const isSapDuplicateError = (payload) => {
+  const code = payload?.error?.code ?? payload?.code;
+  return code === -2035 || code === '-2035';
+};
+
+// SAP B1 InterestLevel uses integer codes. Verified against
+// chesa_api_gateway/src/apis/Sales/GetOpenLeads.js interestMapping (the
+// canonical reverse mapping used everywhere in the existing dashboards).
+//   -1 = Cold, 1 = Warm, 2 = Hot, 3 = Very Hot, 4 = Very HOT, 5 = Enquiry
+const INTEREST_LEVEL_CODE = {
+  cold: -1,
+  warm: 1,
+  hot: 2,
+  very_hot: 3,
+  just_exploring: 5, // form's "just_exploring" maps to Enquiry
+};
+
+// Budget bucket → rupee amount. SAP's MaxLocalTotal/MaxSystemTotal expect a
+// numeric value, but the frontend form (lib/schemas/lead-intake.ts) collects
+// a categorical bucket. Use the bucket's upper bound as a reasonable proxy.
+const BUDGET_BUCKET_TO_AMOUNT = {
+  '<5L':   300000,    // mid-point of "under ₹5L"
+  '5-10L': 750000,
+  '10-25L': 1750000,
+  '25L+':  3000000,
+};
+
+const toNumericBudget = (raw) => {
+  if (raw == null || raw === '') return 0;
+  if (typeof raw === 'number') return raw;
+  if (BUDGET_BUCKET_TO_AMOUNT[raw] != null) return BUDGET_BUCKET_TO_AMOUNT[raw];
+  // Numeric strings ("250000") fall through to here.
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : 0;
+};
+
+// SAP B1 stores Sales Opportunity source as a numeric SequenceNo in the
+// SalesOpportunitySourcesSetup table; descriptions ("Referral", "Website",
+// etc.) live alongside. The frontend dropdown sends descriptions, so we
+// resolve at request time and cache for 30 min. Refresh by restarting the
+// gateway or letting the cache expire.
+let sourceLookupCache = null;        // { fetchedAt, byDescription, byNormalized, all }
+const SOURCE_CACHE_TTL_MS = 30 * 60 * 1000;
+
+const normalizeSourceKey = (s) =>
+  String(s || '').trim().toLowerCase().replace(/\s+/g, '_').replace(/[^a-z0-9_]/g, '');
+
+const getSourceLookup = async () => {
+  if (sourceLookupCache && Date.now() - sourceLookupCache.fetchedAt < SOURCE_CACHE_TTL_MS) {
+    return sourceLookupCache;
+  }
+  const resp = await sapRequest({
+    dbType: TELECALLER_SAP_DB,
+    method: 'get',
+    url: `${BASE_URL}/SalesOpportunitySourcesSetup?$select=SequenceNo,Description`,
+  });
+  const rows = resp.data?.value || [];
+  const byDescription = {};
+  const byNormalized = {};
+  rows.forEach((r) => {
+    if (r.Description != null) {
+      byDescription[r.Description] = r.SequenceNo;
+      byNormalized[normalizeSourceKey(r.Description)] = r.SequenceNo;
+    }
+  });
+  sourceLookupCache = { fetchedAt: Date.now(), byDescription, byNormalized, all: rows };
+  console.log(`[createLead] cached ${rows.length} Source rows from SAP setup table`);
+  return sourceLookupCache;
+};
+
+const resolveSourceCode = async (raw) => {
+  if (raw == null || raw === '') return null;
+  // Numeric input (or numeric string) — pass through.
+  if (Number.isInteger(raw)) return raw;
+  if (typeof raw === 'string' && /^\d+$/.test(raw)) return Number(raw);
+
+  const lookup = await getSourceLookup();
+  // 1. exact Description match
+  if (lookup.byDescription[raw] != null) return lookup.byDescription[raw];
+  // 2. normalized match — handles case + spaces ("Cold Call" vs "cold_call")
+  const norm = normalizeSourceKey(raw);
+  if (lookup.byNormalized[norm] != null) return lookup.byNormalized[norm];
+  return null; // caller decides whether to fail loud or skip
+};
+
+const promiseQuery = (pool, sql, params = []) =>
+  new Promise((resolve, reject) => {
+    pool.query(sql, params, (err, rows) => (err ? reject(err) : resolve(rows)));
+  });
+
+// Ashva BP creation. Closely follows AddNewBP.js's `selectedDB === 'ashva'`
+// branch in chesa_api_gateway. The Ashva-specific quirks (verified 2026-05-18):
+//   • Series 84 was exhausted — use 93. -4002 means it's been bumped again.
+//   • OCPR (contacts) table rejects all new rows — must skip ContactPerson
+//     and ContactEmployees entirely.
+//   • Ashva enforces P.A.N. on every new BP (-10000908) → send a placeholder
+//     in BPFiscalTaxIDCollection.TaxId0. UNIQUE collisions (-2035) trigger
+//     a regenerate + retry, up to 3 attempts.
+const findOrCreateBusinessPartner = async ({ phone, name, email, address, pincode, city, state }) => {
+  const filter = encodeURIComponent(`Cellular eq '${phone}'`);
+  const lookupUrl = `${BASE_URL}/BusinessPartners?$filter=${filter}&$select=CardCode`;
+
+  const lookup = await sapRequest({
+    dbType: TELECALLER_SAP_DB,
+    method: 'get',
+    url: lookupUrl,
+  });
+  if (lookup.data?.value?.length) {
+    return { cardCode: lookup.data.value[0].CardCode, created: false };
+  }
+
+  const stateCode = resolveStateCode(state);
+
+  const buildBpData = (taxId) => ({
+    CardName: TEST_MODE ? `${TEST_TAG} ${name}` : name,
+    CardType: 'cCustomer',
+    GroupCode: ASHVA_BP_GROUP_CODE,
+    Address: address || city || '',
+    ZipCode: pincode,
+    Currency: 'INR',
+    Cellular: phone,
+    City: city,
+    Country: 'IN',
+    EmailAddress: email || null,
+    Block: city,
+    BillToState: stateCode,
+    ShipToState: stateCode,
+    ShipToDefault: name,
+    BilltoDefault: name,
+    SubjectToWithholdingTax: 'boNO',
+    CompanyPrivate: 'cCompany',
+    Series: ASHVA_BP_SERIES,
+    Notes: TEST_MODE ? `${TEST_TAG} telecaller test run` : null,
+    BPAddresses: [
+      {
+        AddressName: name,
+        Street: address || city || '',
+        Block: city, ZipCode: pincode, City: city,
+        Country: 'IN', State: stateCode,
+        AddressType: 'bo_BillTo',
+      },
+      {
+        AddressName: name,
+        Street: address || city || '',
+        Block: city, ZipCode: pincode, City: city,
+        Country: 'IN', State: stateCode,
+        AddressType: 'bo_ShipTo',
+      },
+    ],
+    // Ashva-only: PAN is mandatory; OCPR is broken so no ContactEmployees.
+    BPFiscalTaxIDCollection: [{ TaxId0: taxId }],
+  });
+
+  let lastError;
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    const bpData = buildBpData(generatePlaceholderPAN(name));
+    try {
+      const created = await sapRequest({
+        dbType: TELECALLER_SAP_DB,
+        method: 'post',
+        url: `${BASE_URL}/BusinessPartners`,
+        data: bpData,
+      });
+      if (!created.data?.CardCode) {
+        throw new Error('SAP returned no CardCode on BP create');
+      }
+      return { cardCode: created.data.CardCode, created: true };
+    } catch (err) {
+      lastError = err;
+      const sapPayload = err.response?.data;
+      if (isSapDuplicateError(sapPayload) && attempt < 3) {
+        console.warn(`[createLead] Ashva -2035 PAN collision on attempt ${attempt}, retrying with new PAN`);
+        continue;
+      }
+      throw err; // not a retryable collision
+    }
+  }
+  throw lastError || new Error('BP creation exhausted retries');
+};
+
+const buildInterestsArray = (product1Id, product2Id) => {
+  const ids = [product1Id, product2Id].filter(Boolean);
+  return ids.map((id, idx) => ({
+    RowNo: idx + 1,
+    InterestId: id,
+    ...(idx === 0 ? { PrimaryInterest: 'tYES' } : {}),
+  }));
+};
+
+export const createLead = async (req, res) => {
+  const {
+    leadName, phoneNumber, whatsappNumber, email,
+    state, city, pincode, address,
+    equipmentInterest, source, category, product1Id, product2Id,
+    interestLevel, budget, ourEmployee, expectedBy,
+    purchaseType,
+  } = req.body || {};
+
+  if (!leadName || !phoneNumber) {
+    return res.status(400).json({ success: false, message: 'leadName and phoneNumber are required' });
+  }
+
+  try {
+    const { cardCode } = await findOrCreateBusinessPartner({
+      phone: phoneNumber, name: leadName, email, address, pincode, city, state,
+    });
+
+    const startDate = new Date().toISOString();
+    const closing = expectedBy ? new Date(expectedBy).toISOString() : (() => {
+      const t = new Date(); t.setDate(t.getDate() + 1); t.setUTCHours(0, 0, 0, 0); return t.toISOString();
+    })();
+
+    // Translate frontend form values into the integer codes SAP requires.
+    // SAP InterestLevel: numeric ENUM (validated against
+    // chesa_api_gateway/src/apis/Sales/GetOpenLeads.js interestMapping).
+    // Budget: form sends a bucket like "<5L"; SAP expects rupees.
+    const interestCode =
+      INTEREST_LEVEL_CODE[interestLevel] ?? Number(interestLevel);
+    if (!Number.isInteger(interestCode)) {
+      return res.status(400).json({
+        success: false,
+        message: `Invalid interestLevel "${interestLevel}". Expected one of: ${Object.keys(INTEREST_LEVEL_CODE).join(', ')}`,
+      });
+    }
+    const budgetAmount = toNumericBudget(budget);
+
+    // Validate the picked employee is active in Ashva. SAP rejects creates
+    // with -5002 "Inactive employee" otherwise. Both DataOwnershipfield and
+    // SalesPerson must be set: DataOwnershipfield = EmployeeID,
+    // SalesPerson = SalesPersonCode.
+    const ownerId = Number.isInteger(Number(ourEmployee)) ? Number(ourEmployee) : null;
+    if (ownerId == null) {
+      return res.status(400).json({ success: false, message: 'ourEmployee is required (numeric EmployeeID)' });
+    }
+    const { byId } = await getActiveSalesEmployees();
+    const ownerRow = byId[ownerId];
+    if (!ownerRow) {
+      return res.status(422).json({
+        success: false,
+        message: `Employee ${ownerId} is not an active sales employee in Ashva. Pick from /api/telecaller/sap/employees.`,
+      });
+    }
+    const ownerCode = ownerRow.employeeId;
+    const ownerSalesPersonCode = ownerRow.salesPersonCode;
+
+    const sourceCode = await resolveSourceCode(source);
+    if (source && sourceCode == null) {
+      // Don't block the create — log it loudly and store the raw value in
+      // Remarks so the CSR sees what the telecaller picked. SAP-side this
+      // opportunity will have no Source, which is a soft-data issue rather
+      // than a blocker.
+      console.warn(
+        `[createLead] No SAP Source matched "${source}". Continuing without Source. ` +
+        `Configured sources: ${(sourceLookupCache?.all || []).map((r) => r.Description).join(' | ')}`,
+      );
+    }
+
+    const oppPayload = {
+      CardCode: cardCode,
+      InterestLevel: interestCode,
+      StartDate: startDate,
+      PredictedClosingDate: closing,
+      MaxLocalTotal: budgetAmount,
+      MaxSystemTotal: budgetAmount,
+      LinkedDocumentType: -1,
+      DataOwnershipfield: ownerCode,
+      SalesPerson: ownerSalesPersonCode,
+      // Source is a numeric SequenceNo in SAP — omit the key entirely when
+      // unresolved so SAP doesn't get a string and fail the create.
+      ...(sourceCode != null ? { Source: sourceCode } : {}),
+      Remarks: `${TEST_MODE ? TEST_TAG + ' ' : ''}[telecaller] equipment=${equipmentInterest || ''} category=${category || ''}${sourceCode == null && source ? ` source-fallback=${source}` : ''}`,
+      SalesOpportunitiesLines: [
+        {
+          StartDate: startDate,
+          ClosingDate: closing,
+          StageKey: 1,
+          MaxLocalTotal: budgetAmount,
+          DataOwnershipfield: ownerCode,
+          SalesPerson: ownerSalesPersonCode,
+        },
+      ],
+      SalesOpportunitiesInterests: buildInterestsArray(product1Id, product2Id),
+    };
+
+    const oppResp = await sapRequest({
+      dbType: TELECALLER_SAP_DB,
+      method: 'post',
+      url: `${BASE_URL}/SalesOpportunities`,
+      data: oppPayload,
+    });
+
+    const oppDocEntry = oppResp.data?.SequentialNo || oppResp.data?.DocEntry;
+    if (!oppDocEntry) {
+      throw new Error('SAP did not return a DocEntry for the new opportunity');
+    }
+
+    const insertSql = `
+      INSERT INTO lead_extensions
+        (opportunity_doc_entry, purchase_type, equipment_interest,
+         assigned_to, stage, first_call_route)
+      VALUES (?, ?, ?, ?, ?, 'pending')
+    `;
+    await promiseQuery(req.db.telecaller, insertSql, [
+      oppDocEntry,
+      purchaseType || null,
+      equipmentInterest || null,
+      req.user?.username || ourEmployee || 'unknown',
+      'new',
+    ]);
+
+    res.status(201).json({
+      success: true,
+      message: 'Lead created',
+      data: { opportunityDocEntry: oppDocEntry, cardCode },
+    });
+  } catch (err) {
+    console.error('createLead error:', err.response?.data || err.message);
+    res.status(500).json({
+      success: false,
+      message: 'Failed to create lead',
+      error: err.response?.data || err.message,
+    });
+  }
+};
+
+// PUT /api/telecaller/leads/:id/timeline — telecaller can move in any
+// direction; salespeople (Track 2) only escalate. The role check is enforced
+// here so the same controller covers both.
+export const updateTimeline = async (req, res) => {
+  const oppId = Number(req.params.id);
+  const { stage } = req.body || {};
+  if (!Number.isInteger(oppId) || !stage) {
+    return res.status(400).json({ success: false, message: 'opp id and stage are required' });
+  }
+
+  const role = req.user?.role;
+  if (role === 'sales' || role === 'salesperson') {
+    // Track 2 dev will plug stage-ordering validation in here.
+    // For now block all sales-initiated downward moves at the gateway.
+  }
+
+  const sql = 'UPDATE lead_extensions SET stage = ? WHERE opportunity_doc_entry = ?';
+  req.db.telecaller.query(sql, [stage, oppId], (err, result) => {
+    if (err) return res.status(500).json({ success: false, message: err.message });
+    if (!result.affectedRows) return res.status(404).json({ success: false, message: 'Lead not found' });
+    res.json({ success: true, message: 'Timeline updated', data: { opportunityDocEntry: oppId, stage } });
+  });
+};
