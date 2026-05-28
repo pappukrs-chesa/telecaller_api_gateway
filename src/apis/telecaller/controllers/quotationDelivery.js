@@ -1,9 +1,10 @@
 // POST /quotations/:id/send-whatsapp — Phase 5
-// Generate PDF, send via WhatsApp document template, schedule follow-ups.
+// Generate PDF, send via WhatsApp document template.
+// Follow-ups are NOT created here — they are created by the webhook handler
+// when WhatsApp delivery status reaches "delivered" (SOP §6).
 
 import { sendWhatsAppDocument } from '../../../utils/whatsappClient.js';
 import { generateQuotationPdf } from '../../../utils/quotationPdf.js';
-import { followUpQueue, safeAdd } from '../../../queues/index.js';
 
 const promiseQuery = (pool, sql, params = []) =>
   new Promise((resolve, reject) => {
@@ -15,9 +16,6 @@ const SERVER_URL = process.env.SERVER_PUBLIC_URL || 'http://localhost:4002';
 
 const inr = (n) =>
   Number(n).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-
-// Follow-up schedule: T+1, T+3, T+7, T+14 days after delivery
-const FOLLOW_UP_DAYS = [1, 3, 7, 14];
 
 export const sendQuotationWhatsapp = async (req, res) => {
   const qId = Number(req.params.id);
@@ -112,32 +110,8 @@ export const sendQuotationWhatsapp = async (req, res) => {
       ],
     );
 
-    // 5. Schedule follow-up tasks
-    const assignedTo = req.user?.username || 'unknown';
-    const now = Date.now();
-    for (let i = 0; i < FOLLOW_UP_DAYS.length; i++) {
-      const dueMs = now + FOLLOW_UP_DAYS[i] * 86_400_000;
-      const taskNumber = i + 1;
-
-      // Insert follow-up task into DB immediately
-      await promiseQuery(
-        req.db.telecaller,
-        `INSERT INTO follow_up_tasks
-           (opportunity_doc_entry, quotation_id, task_number, due_at, assigned_to)
-         VALUES (?, ?, ?, FROM_UNIXTIME(? / 1000), ?)`,
-        [quotation.opportunity_doc_entry, qId, taskNumber, dueMs, assignedTo],
-      );
-
-      // Also enqueue a BullMQ delayed job for overdue detection
-      await safeAdd(followUpQueue, 'followup-check', {
-        opportunityDocEntry: quotation.opportunity_doc_entry,
-        quotationId: qId,
-        taskNumber,
-      }, {
-        delay: dueMs - now + 3600_000, // check 1h after due
-        removeOnComplete: true,
-      });
-    }
+    // Follow-ups are created later by the WhatsApp webhook when
+    // delivery status reaches "delivered" (see webhooks.js).
 
     res.json({
       success: true,
@@ -147,7 +121,6 @@ export const sendQuotationWhatsapp = async (req, res) => {
         messageId,
         dryRun: !!dryRun,
         pdfUrl: publicUrl,
-        followUpsCreated: FOLLOW_UP_DAYS.length,
       },
     });
   } catch (err) {

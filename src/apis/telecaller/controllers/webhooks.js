@@ -5,9 +5,15 @@
 //
 // Handles two event types:
 //   1. Status updates (sent → delivered → read → failed) for outbound messages
+//      — On "delivered" for quotation messages: creates follow-up tasks (SOP §6)
 //   2. Inbound replies to recovery/drip messages
 
+import { followUpQueue, safeAdd } from '../../../queues/index.js';
+
 const VERIFY_TOKEN = process.env.WHATSAPP_VERIFY_TOKEN;
+
+// Follow-up schedule: T+1, T+3, T+7, T+14 days after delivery (SOP §6)
+const FOLLOW_UP_DAYS = [1, 3, 7, 14];
 
 const promiseQuery = (pool, sql, params = []) =>
   new Promise((resolve, reject) => {
@@ -93,9 +99,88 @@ async function handleStatusUpdate(pool, status) {
     }
   }
 
+  // ── Follow-up creation on quotation delivery (SOP §6) ──────────
+  // "Follow-Up Protocol — Triggered only after quotation is delivered."
+  if (newStatus === 'delivered') {
+    await createFollowUpsOnDelivery(pool, messageId).catch(err =>
+      console.error('[whatsapp-webhook] Follow-up creation failed:', err.message),
+    );
+  }
+
   if (newStatus === 'failed') {
     console.warn(`[whatsapp-webhook] Message ${messageId} delivery failed`);
+    // Mark quotation as failed so frontend can show retry button
+    await promiseQuery(
+      pool,
+      `UPDATE quotations SET status = 'failed' WHERE wa_message_id = ? AND status = 'sent'`,
+      [messageId],
+    ).catch(err => console.warn('[whatsapp-webhook] Quotation fail update error:', err.message));
   }
+}
+
+/**
+ * When a quotation WhatsApp message reaches "delivered", create the 4
+ * follow-up tasks (T+1, T+3, T+7, T+14 days). This is the SOP-mandated
+ * trigger point — NOT at send time.
+ */
+async function createFollowUpsOnDelivery(pool, waMessageId) {
+  // Find the quotation message
+  const [msg] = await promiseQuery(
+    pool,
+    `SELECT opportunity_doc_entry, message_type, payload
+     FROM whatsapp_messages WHERE whatsapp_message_id = ? LIMIT 1`,
+    [waMessageId],
+  );
+  if (!msg || msg.message_type !== 'quotation') return; // Only for quotation messages
+
+  let quotationId;
+  try {
+    const parsed = typeof msg.payload === 'string' ? JSON.parse(msg.payload) : msg.payload;
+    quotationId = parsed?.quotationId;
+  } catch { return; }
+  if (!quotationId) return;
+
+  // Check if follow-ups already exist for this quotation (idempotency)
+  const [existing] = await promiseQuery(
+    pool,
+    'SELECT COUNT(*) AS cnt FROM follow_up_tasks WHERE quotation_id = ?',
+    [quotationId],
+  );
+  if (existing.cnt > 0) return; // Already created
+
+  // Look up the assigned telecaller/salesperson from the quotation
+  const [quotation] = await promiseQuery(
+    pool,
+    'SELECT created_by FROM quotations WHERE id = ?',
+    [quotationId],
+  );
+  const assignedTo = quotation?.created_by || 'unknown';
+
+  const now = Date.now();
+  for (let i = 0; i < FOLLOW_UP_DAYS.length; i++) {
+    const dueMs = now + FOLLOW_UP_DAYS[i] * 86_400_000;
+    const taskNumber = i + 1;
+
+    await promiseQuery(
+      pool,
+      `INSERT INTO follow_up_tasks
+         (opportunity_doc_entry, quotation_id, task_number, due_at, assigned_to)
+       VALUES (?, ?, ?, FROM_UNIXTIME(? / 1000), ?)`,
+      [msg.opportunity_doc_entry, quotationId, taskNumber, dueMs, assignedTo],
+    );
+
+    // Enqueue BullMQ delayed job for overdue detection (1h after due)
+    await safeAdd(followUpQueue, 'followup-check', {
+      opportunityDocEntry: msg.opportunity_doc_entry,
+      quotationId,
+      taskNumber,
+    }, {
+      delay: (dueMs - now) + 3600_000,
+      removeOnComplete: true,
+    });
+  }
+
+  console.log(`[whatsapp-webhook] Created ${FOLLOW_UP_DAYS.length} follow-ups for quotation ${quotationId} (delivered)`);
 }
 
 async function handleInboundMessage(pool, message) {
