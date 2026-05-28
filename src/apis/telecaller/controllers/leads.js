@@ -439,9 +439,13 @@ export const handBackLead = async (req, res) => {
   }
 };
 
-// PUT /api/telecaller/leads/:id/timeline — telecaller can move in any
-// direction; salespeople (Track 2) only escalate. The role check is enforced
-// here so the same controller covers both.
+// PUT /api/telecaller/leads/:id/timeline — telecaller/manager/admin can move
+// in any direction; salespeople (Track 2) can only escalate urgency (never
+// downgrade). SOP §3: "Sales may not extend timelines."
+//
+// Urgency ranking: higher number = more urgent.
+const TIMELINE_URGENCY = { '6_plus_months': 1, '3_months': 2, '1_month': 3 };
+
 export const updateTimeline = async (req, res) => {
   const oppId = Number(req.params.id);
   const { stage } = req.body || {};
@@ -450,13 +454,38 @@ export const updateTimeline = async (req, res) => {
   }
 
   const role = req.user?.role;
-  if (role === 'sales' || role === 'salesperson') {
-    // Track 2 dev will plug stage-ordering validation in here.
-    // For now block all sales-initiated downward moves at the gateway.
+
+  // Salespeople can only escalate (move to higher urgency), never downgrade.
+  if (role === 'salesperson') {
+    try {
+      const rows = await promiseQuery(
+        req.db.telecaller,
+        'SELECT timeline FROM lead_extensions WHERE opportunity_doc_entry = ? LIMIT 1',
+        [oppId],
+      );
+      if (!rows.length) {
+        return res.status(404).json({ success: false, message: 'Lead not found' });
+      }
+      const currentTimeline = rows[0].timeline;
+      const currentUrgency = TIMELINE_URGENCY[currentTimeline] || 0;
+      const newUrgency = TIMELINE_URGENCY[stage] || 0;
+
+      if (newUrgency < currentUrgency) {
+        return res.status(403).json({
+          success: false,
+          error: 'timeline_downgrade_blocked',
+          message: `Salespeople cannot downgrade timeline from "${currentTimeline}" to "${stage}"`,
+          currentTimeline,
+          requestedTimeline: stage,
+        });
+      }
+    } catch (err) {
+      return res.status(500).json({ success: false, message: err.message });
+    }
   }
 
-  const sql = 'UPDATE lead_extensions SET stage = ? WHERE opportunity_doc_entry = ?';
-  req.db.telecaller.query(sql, [stage, oppId], (err, result) => {
+  const sql = 'UPDATE lead_extensions SET timeline = ?, stage = ? WHERE opportunity_doc_entry = ?';
+  req.db.telecaller.query(sql, [stage, stage, oppId], (err, result) => {
     if (err) return res.status(500).json({ success: false, message: err.message });
     if (!result.affectedRows) return res.status(404).json({ success: false, message: 'Lead not found' });
     res.json({ success: true, message: 'Timeline updated', data: { opportunityDocEntry: oppId, stage } });

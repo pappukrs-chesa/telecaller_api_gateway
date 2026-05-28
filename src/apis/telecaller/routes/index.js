@@ -3,7 +3,7 @@
 // gateway with zero changes when the two services merge.
 import express from 'express';
 
-import telecallerAuth from '../middleware/auth.js';
+import telecallerAuth, { requireRole } from '../middleware/auth.js';
 import { phoneVerifiedGate, qualificationGate, designGate, crmLockedGate } from '../middleware/gates.js';
 import upload from '../../../config/upload.js';
 import checkSession from '../../../middleware/CheckSession.js';
@@ -42,7 +42,7 @@ router.post('/leads', checkSession(TELECALLER_SAP_DB), createLead);
 router.get('/leads/:id', getLeadDetail);
 router.put('/leads/:id/verify-phone', verifyPhone);
 router.put('/leads/:id/timeline', updateTimeline);
-router.post('/leads/:id/hand-back', handBackLead);
+router.post('/leads/:id/hand-back', requireRole('salesperson', 'manager', 'admin'), handBackLead);
 
 // Attempts + qualification — pure MySQL except full-qualify (SAP patch
 // handled inside the controller, which already has the SAP wrapper).
