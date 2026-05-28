@@ -58,17 +58,21 @@ router.post('/leads', checkSession(TELECALLER_SAP_DB), createLead);
 router.get('/leads/:id', getLeadDetail);
 router.put('/leads/:id/verify-phone', verifyPhone);
 router.put('/leads/:id/timeline', updateTimeline);
-router.post('/leads/:id/hand-back', requireRole('salesperson', 'manager', 'admin'), handBackLead);
+router.post('/leads/:id/hand-back', phoneVerifiedGate, crmLockedGate, requireRole('salesperson', 'manager', 'admin'), handBackLead);
 
-// Attempts + qualification — pure MySQL except full-qualify (SAP patch
-// handled inside the controller, which already has the SAP wrapper).
-router.post('/leads/:id/attempt', logAttempt);
-router.post('/leads/:id/rapid-qualify', rapidQualify);
-router.put('/leads/:id/full-qualify', checkSession(TELECALLER_SAP_DB), fullQualify);
+// Attempts + qualification — phoneVerifiedGate on attempts ensures
+// unverified leads cannot be called. Qualification endpoints are
+// stage-entry work, so only phone gate (not qual gate) applies.
+router.post('/leads/:id/attempt', phoneVerifiedGate, crmLockedGate, logAttempt);
+router.post('/leads/:id/rapid-qualify', phoneVerifiedGate, rapidQualify);
+router.put('/leads/:id/full-qualify', phoneVerifiedGate, checkSession(TELECALLER_SAP_DB), fullQualify);
 
-// Meetings — phoneVerifiedGate + qualificationGate chain for physical
+// Meetings — both zoom and physical require phone verified + qualification.
+// SOP §2: "Incomplete qualification blocks bucket movement."
 router.post(
   '/leads/:id/zoom-meeting',
+  phoneVerifiedGate,
+  qualificationGate,
   upload.single('paymentProof'),
   designGate,
   scheduleZoomMeeting,
@@ -77,6 +81,7 @@ router.post(
   '/leads/:id/physical-meeting/schedule',
   phoneVerifiedGate,
   qualificationGate,
+  crmLockedGate,
   schedulePhysicalMeeting,
 );
 
@@ -107,17 +112,22 @@ router.put('/approvals/:id/approve', requireRole('manager', 'admin'), approveDis
 router.put('/approvals/:id/reject', requireRole('manager', 'admin'), rejectDiscount);
 router.get('/approvals/pending', requireRole('manager', 'admin'), getPendingApprovals);
 
-// Closure (Phase 6)
-router.put('/leads/:id/close', requireRole('salesperson', 'manager', 'admin'),
+// Closure (Phase 6) — phone + qualification gates enforced.
+// SOP §9: closure requires fully qualified lead.
+router.put('/leads/:id/close',
+  phoneVerifiedGate,
+  qualificationGate,
+  requireRole('salesperson', 'manager', 'admin'),
   upload.fields([{ name: 'signedQuote', maxCount: 1 }, { name: 'advancePaymentProof', maxCount: 1 }]),
   closeLead,
 );
 router.get('/leads/:id/closure', getClosureRecord);
 
-// Recovery + drip
-router.post('/leads/:id/recovery-whatsapp', sendRecoveryWhatsapp);
-router.post('/drip/enter/:id', enterDrip);
-router.post('/drip/exit/:id', exitDrip);
+// Recovery + drip — drip entry requires full qualification.
+// SOP §2: bucket movement blocked without qualification.
+router.post('/leads/:id/recovery-whatsapp', phoneVerifiedGate, sendRecoveryWhatsapp);
+router.post('/drip/enter/:id', phoneVerifiedGate, qualificationGate, enterDrip);
+router.post('/drip/exit/:id', phoneVerifiedGate, exitDrip);
 
 // SAP reference data (active sales employees, items for quotation builder, etc.)
 router.get('/sap/employees', checkSession(TELECALLER_SAP_DB), listEmployees);
