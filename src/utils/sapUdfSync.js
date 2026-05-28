@@ -13,15 +13,18 @@ const BASE_URL = process.env.BASE_URL;
 
 // Map from lead_extensions column → SAP UDF name
 const UDF_MAP = {
-  phone_verified:     'U_PhoneVerified',
-  decision_maker:     'U_DecisionMaker',
-  dentist_type:       'U_DentistType',
-  practice_type:      'U_PracticeType',
-  budget_range:       'U_BudgetRange',
-  funding_method:     'U_FundingMethod',
-  purchase_type:      'U_PurchaseType',
-  equipment_interest: 'U_EquipmentInterest',
-  stage:              'U_CrmStage',
+  phone_verified:       'U_PhoneVerified',
+  decision_maker:       'U_DecisionMaker',
+  dentist_type:         'U_DentistType',
+  practice_type:        'U_PracticeType',
+  budget_range:         'U_BudgetRange',
+  funding_method:       'U_FundingMethod',
+  purchase_type:        'U_PurchaseType',
+  equipment_interest:   'U_EquipmentInterest',
+  competitor_evaluated: 'U_CompetitorEval',
+  source:               'U_LeadSource',
+  city:                 'U_City',
+  stage:                'U_CrmStage',
 };
 
 /**

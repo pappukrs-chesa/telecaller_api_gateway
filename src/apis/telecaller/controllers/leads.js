@@ -14,6 +14,7 @@
 import { sapRequest } from '../../../utils/SapLogin.js';
 import { TELECALLER_SAP_DB } from '../../../config/apiConfigSetup.js';
 import { getActiveSalesEmployees } from './sapRefs.js';
+import { syncUdfsToSap } from '../../../utils/sapUdfSync.js';
 
 const BASE_URL = process.env.BASE_URL;
 const TEST_MODE = process.env.TEST_MODE === 'true';
@@ -373,6 +374,15 @@ export const createLead = async (req, res) => {
       req.user?.username || ourEmployee || 'unknown',
       'new',
     ]);
+
+    // Sync initial fields to SAP UDFs (non-blocking)
+    syncUdfsToSap(oppDocEntry, {
+      purchase_type: purchaseType || null,
+      equipment_interest: equipmentInterest || null,
+      source: source || null,
+      city: city || null,
+      stage: 'new',
+    }).catch(() => {});
 
     res.status(201).json({
       success: true,
