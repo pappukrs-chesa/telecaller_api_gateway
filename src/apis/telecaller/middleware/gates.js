@@ -1,19 +1,46 @@
 // Gate middlewares from Track1 spec §8 Day 5 / Day 3.
 //
-//   qualificationGate — blocks /physical-meeting/schedule unless the lead has
-//     all 6 fields from full-qualify present in lead_extensions.
+//   phoneVerifiedGate — blocks ALL stage transitions unless phone_verified=true
+//   qualificationGate — blocks stage moves unless all 6 qualification fields populated
+//   designGate        — validates Zoom meeting form fields
+//   crmLockedGate     — blocks ALL CRM actions when quote SLA is breached
 //
-//   designGate — validates that the Zoom meeting form carries the required
-//     designer-participation fields before insert.
-//
-// Both gates assume req.db and req.params.id are populated upstream.
+// All gates assume req.db and req.params.id are populated upstream.
 
-const REQUIRED_FULL_QUAL_FIELDS = [
+// ── Phone Verification Gate (SOP §1) ────────────────────────────────────
+// "Leads cannot move stages without phone verification."
+export const phoneVerifiedGate = (req, res, next) => {
+  const oppId = Number(req.params.id);
+  if (!Number.isInteger(oppId)) {
+    return res.status(400).json({ success: false, message: 'Invalid lead id' });
+  }
+  req.db.telecaller.query(
+    'SELECT phone_verified FROM lead_extensions WHERE opportunity_doc_entry = ? LIMIT 1',
+    [oppId],
+    (err, rows) => {
+      if (err) return res.status(500).json({ success: false, message: 'DB error', error: err.message });
+      if (!rows.length) return res.status(404).json({ success: false, message: 'Lead not found' });
+      if (!rows[0].phone_verified) {
+        return res.status(403).json({
+          success: false,
+          error: 'phone_not_verified',
+          message: 'Phone number must be verified before any stage transition',
+        });
+      }
+      next();
+    },
+  );
+};
+
+// ── Qualification Gate (SOP §2 + §3) ───────────────────────────────────
+// All 6 fields must be present for ANY stage move, not just physical meeting.
+const REQUIRED_QUAL_FIELDS = [
   'decision_maker',
   'dentist_type',
   'practice_type',
   'budget_range',
   'funding_method',
+  'competitor_evaluated',
 ];
 
 export const qualificationGate = (req, res, next) => {
@@ -21,7 +48,7 @@ export const qualificationGate = (req, res, next) => {
   if (!Number.isInteger(oppId)) {
     return res.status(400).json({ success: false, message: 'Invalid lead id' });
   }
-  const sql = `SELECT ${REQUIRED_FULL_QUAL_FIELDS.join(',')}
+  const sql = `SELECT ${REQUIRED_QUAL_FIELDS.join(',')}
                FROM lead_extensions WHERE opportunity_doc_entry = ? LIMIT 1`;
   req.db.telecaller.query(sql, [oppId], (err, rows) => {
     if (err) {
@@ -30,16 +57,42 @@ export const qualificationGate = (req, res, next) => {
     if (!rows.length) {
       return res.status(404).json({ success: false, message: 'Lead not found' });
     }
-    const missing = REQUIRED_FULL_QUAL_FIELDS.filter((f) => !rows[0][f]);
+    const missing = REQUIRED_QUAL_FIELDS.filter((f) => !rows[0][f]);
     if (missing.length) {
-      return res.status(422).json({
+      return res.status(400).json({
         success: false,
-        message: 'Full qualification incomplete — physical meeting blocked',
+        error: 'qualification_incomplete',
+        message: 'Qualification incomplete — all 6 fields required before stage transition',
         missingFields: missing,
       });
     }
     next();
   });
+};
+
+// ── CRM Locked Gate (SOP §4B) ──────────────────────────────────────────
+// When quotation SLA is breached, ALL CRM actions are blocked.
+export const crmLockedGate = (req, res, next) => {
+  const oppId = Number(req.params.id);
+  if (!Number.isInteger(oppId)) {
+    return res.status(400).json({ success: false, message: 'Invalid lead id' });
+  }
+  req.db.telecaller.query(
+    'SELECT crm_locked, crm_locked_reason FROM lead_extensions WHERE opportunity_doc_entry = ? LIMIT 1',
+    [oppId],
+    (err, rows) => {
+      if (err) return res.status(500).json({ success: false, message: 'DB error', error: err.message });
+      if (!rows.length) return res.status(404).json({ success: false, message: 'Lead not found' });
+      if (rows[0].crm_locked) {
+        return res.status(423).json({
+          success: false,
+          error: 'quote_overdue_crm_locked',
+          message: rows[0].crm_locked_reason || 'CRM actions locked — quotation SLA breached',
+        });
+      }
+      next();
+    },
+  );
 };
 
 export const designGate = (req, res, next) => {

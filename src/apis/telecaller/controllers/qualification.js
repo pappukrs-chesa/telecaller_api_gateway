@@ -29,6 +29,7 @@ export const rapidQualify = async (req, res) => {
   const {
     phoneVerified, dentistType, practiceType, timeline,
     budgetRange, routeSelection, city,
+    competitorEvaluated, purchaseTypeClass,
   } = req.body || {};
 
   if (!Number.isInteger(oppId)) {
@@ -46,6 +47,9 @@ export const rapidQualify = async (req, res) => {
          dentist_type = ?,
          practice_type = ?,
          budget_range = ?,
+         timeline = ?,
+         competitor_evaluated = ?,
+         purchase_type_class = ?,
          first_call_route = ?,
          stage = CASE WHEN stage = 'new' THEN 'rapid_qualified' ELSE stage END
        WHERE opportunity_doc_entry = ?`,
@@ -54,16 +58,13 @@ export const rapidQualify = async (req, res) => {
         dentistType || null,
         practiceType || null,
         budgetRange || null,
+        timeline || null,
+        competitorEvaluated || null,
+        purchaseTypeClass || null,
         routeSelection,
         oppId,
       ],
     );
-
-    // Bonus: also stash the timeline bucket on the row by reusing budget_range
-    // is wrong — we want a real column. The migrations table allows for it via
-    // archive_reason? No — leave the timeline bucket on the qualification
-    // record. Frontend already has it from the form; SAP gets ClosingDate
-    // below at full-qualify time. So skip persisting timeline here.
 
     res.json({
       success: true,
@@ -102,9 +103,11 @@ export const fullQualify = async (req, res) => {
          funding_method = ?,
          dentist_type = ?,
          practice_type = ?,
+         competitor_evaluated = ?,
+         timeline = ?,
          stage = CASE WHEN stage IN ('new','rapid_qualified') THEN 'full_qualified' ELSE stage END
        WHERE opportunity_doc_entry = ?`,
-      [decisionMaker, budgetRange, fundingMethod, dentistType, practiceType, oppId],
+      [decisionMaker, budgetRange, fundingMethod, dentistType, practiceType, competitors, timelineBucket, oppId],
     );
 
     // Push ClosingDate + Competitors back to SAP. Failures here shouldn't

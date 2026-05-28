@@ -5,7 +5,7 @@
 // fail silently (logged). This keeps the app running without Redis for
 // core CRUD operations.
 
-import { Queue } from 'bullmq';
+import { Queue, Worker } from 'bullmq';
 import { getRedisConfig, isRedisReady } from '../config/redis.js';
 
 const redisConfig = getRedisConfig();
@@ -34,5 +34,32 @@ export async function safeAdd(queue, jobName, data, opts = {}) {
   } catch (err) {
     console.error(`[Queue] Failed to enqueue ${queue.name}:${jobName}:`, err.message);
     return null;
+  }
+}
+
+/**
+ * Start all BullMQ workers. Call once at app boot.
+ * Only starts if Redis is connected. Safe to call when Redis is unavailable.
+ */
+export async function startWorkers() {
+  if (!isRedisReady()) {
+    console.log('[Queue] Redis not available — workers not started');
+    return;
+  }
+
+  try {
+    const { default: processDripMessages } = await import('./processors/dripEngine.processor.js');
+
+    // Drip engine — runs every 5 minutes
+    new Worker('drip-messages', processDripMessages, redisConfig.connection ? redisConfig : { connection: redisConfig.connection });
+    await dripQueue.add('drip-scan', {}, {
+      repeat: { every: 5 * 60 * 1000 },
+      removeOnComplete: 100,
+      removeOnFail: 50,
+    });
+
+    console.log('[Queue] Workers started: drip-messages (every 5m)');
+  } catch (err) {
+    console.error('[Queue] Failed to start workers:', err.message);
   }
 }

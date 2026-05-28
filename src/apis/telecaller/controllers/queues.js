@@ -142,6 +142,56 @@ export const getDormantQueue = async (req, res) => {
   }
 };
 
+// Reactivation queue — leads handed back from sales.
+export const getReactivationQueue = async (req, res) => {
+  try {
+    const rows = await promiseQuery(
+      req.db.telecaller,
+      `SELECT
+         opportunity_doc_entry AS id,
+         equipment_interest   AS equipment,
+         handed_off_at        AS handed_back_at,
+         handoff_from         AS handed_back_by,
+         archive_reason       AS reason
+       FROM lead_extensions
+       WHERE stage = 'handed_back'
+         AND assigned_to = ?
+       ORDER BY handed_off_at DESC`,
+      [req.user?.username || ''],
+    );
+    res.json({ success: true, data: rows });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+};
+
+// Six-month funnel — long-cycle leads or reactivation-flagged.
+export const getSixMonthQueue = async (req, res) => {
+  try {
+    const rows = await promiseQuery(
+      req.db.telecaller,
+      `SELECT
+         le.opportunity_doc_entry AS id,
+         le.equipment_interest   AS equipment,
+         le.timeline,
+         le.reactivate_by,
+         le.archive_reason       AS reason,
+         COALESCE(cr.reactivation_flag, le.reactivation_flag) AS reactivation_flag
+       FROM lead_extensions le
+       LEFT JOIN closure_records cr ON cr.opportunity_doc_entry = le.opportunity_doc_entry
+       WHERE (le.timeline = '6_plus_months' OR le.reactivation_flag = TRUE
+              OR cr.reactivation_flag = TRUE)
+         AND le.stage NOT IN ('won','archived')
+         AND le.assigned_to = ?
+       ORDER BY le.reactivate_by ASC, le.updated_at DESC`,
+      [req.user?.username || ''],
+    );
+    res.json({ success: true, data: rows });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+};
+
 export const getQueueCounts = async (req, res) => {
   try {
     const owner = req.user?.username || '';
@@ -161,18 +211,56 @@ export const getQueueCounts = async (req, res) => {
        WHERE assigned_to = ? AND dormant_since IS NOT NULL`,
       [owner],
     );
+    const [noResponse] = await promiseQuery(
+      req.db.telecaller,
+      `SELECT COUNT(DISTINCT le.opportunity_doc_entry) AS n
+       FROM lead_extensions le
+       JOIN lead_attempts la ON la.opportunity_doc_entry = le.opportunity_doc_entry
+       WHERE la.attempt_type IN ('call','retry_call')
+         AND le.assigned_to = ?
+         AND le.stage NOT IN ('won','lost','dormant','archived')
+       GROUP BY le.opportunity_doc_entry
+       HAVING COUNT(*) >= 4 AND SUM(la.outcome = 'no_response') = COUNT(*)`,
+      [owner],
+    ).then(rows => [{ n: rows.length }]);
+
+    const [idle] = await promiseQuery(
+      req.db.telecaller,
+      `SELECT COUNT(*) AS n FROM (
+         SELECT le.opportunity_doc_entry
+         FROM lead_extensions le
+         LEFT JOIN lead_attempts la ON la.opportunity_doc_entry = le.opportunity_doc_entry
+         WHERE le.assigned_to = ? AND le.stage NOT IN ('won','lost','dormant','archived')
+         GROUP BY le.opportunity_doc_entry
+         HAVING DATEDIFF(NOW(), COALESCE(MAX(la.attempted_at), le.updated_at)) >= ?
+       ) sub`,
+      [owner, IDLE_DAYS],
+    );
+
+    const [reactivation] = await promiseQuery(
+      req.db.telecaller,
+      `SELECT COUNT(*) AS n FROM lead_extensions WHERE stage = 'handed_back' AND assigned_to = ?`,
+      [owner],
+    );
+
+    const [sixMonth] = await promiseQuery(
+      req.db.telecaller,
+      `SELECT COUNT(*) AS n FROM lead_extensions
+       WHERE (timeline = '6_plus_months' OR reactivation_flag = TRUE)
+         AND stage NOT IN ('won','archived') AND assigned_to = ?`,
+      [owner],
+    );
+
     res.json({
       success: true,
       data: {
         pipeline: pipeline.n,
         drip: drip.n,
         dormant: dormant.n,
-        // The remaining buckets reuse the queue queries — left at 0 here
-        // until a richer counts query is needed.
-        noResponse: 0,
-        idle: 0,
-        reactivation: 0,
-        sixMonth: 0,
+        noResponse: noResponse.n,
+        idle: idle.n,
+        reactivation: reactivation.n,
+        sixMonth: sixMonth.n,
       },
     });
   } catch (err) {

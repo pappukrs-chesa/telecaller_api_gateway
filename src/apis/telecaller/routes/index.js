@@ -4,23 +4,25 @@
 import express from 'express';
 
 import telecallerAuth from '../middleware/auth.js';
-import { qualificationGate, designGate } from '../middleware/gates.js';
+import { phoneVerifiedGate, qualificationGate, designGate, crmLockedGate } from '../middleware/gates.js';
 import upload from '../../../config/upload.js';
 import checkSession from '../../../middleware/CheckSession.js';
 import { TELECALLER_SAP_DB } from '../../../config/apiConfigSetup.js';
 
 import { login } from '../controllers/auth.js';
-import { createLead, updateTimeline } from '../controllers/leads.js';
+import { createLead, updateTimeline, verifyPhone, handBackLead } from '../controllers/leads.js';
 import { logAttempt } from '../controllers/attempts.js';
 import { rapidQualify, fullQualify } from '../controllers/qualification.js';
 import { scheduleZoomMeeting, schedulePhysicalMeeting } from '../controllers/meetings.js';
 import { sendRecoveryWhatsapp } from '../controllers/recovery.js';
 import { enterDrip, exitDrip } from '../controllers/drip.js';
 import {
-  getPipelineQueue, getNoResponseQueue, getDripQueue, getIdleQueue, getDormantQueue, getQueueCounts,
+  getPipelineQueue, getNoResponseQueue, getDripQueue, getIdleQueue, getDormantQueue,
+  getReactivationQueue, getSixMonthQueue, getQueueCounts,
 } from '../controllers/queues.js';
 import { getLeadDetail } from '../controllers/leadDetail.js';
 import { listEmployees } from '../controllers/sapRefs.js';
+import { whatsappWebhookVerify, whatsappWebhookHandler } from '../controllers/webhooks.js';
 
 const router = express.Router();
 
@@ -28,13 +30,19 @@ const router = express.Router();
 router.post('/login', login);
 router.get('/ping', (req, res) => res.json({ ok: true, module: 'telecaller' }));
 
+// WhatsApp webhook (public — Meta verifies with a GET, sends events with POST)
+router.get('/webhooks/whatsapp', whatsappWebhookVerify);
+router.post('/webhooks/whatsapp', whatsappWebhookHandler);
+
 // ── Authenticated ───────────────────────────────────────────────────────
 router.use(telecallerAuth);
 
 // Lead intake — needs SAP session because it talks to Ashva for BP + Opp.
 router.post('/leads', checkSession(TELECALLER_SAP_DB), createLead);
 router.get('/leads/:id', getLeadDetail);
+router.put('/leads/:id/verify-phone', verifyPhone);
 router.put('/leads/:id/timeline', updateTimeline);
+router.post('/leads/:id/hand-back', handBackLead);
 
 // Attempts + qualification — pure MySQL except full-qualify (SAP patch
 // handled inside the controller, which already has the SAP wrapper).
@@ -42,7 +50,7 @@ router.post('/leads/:id/attempt', logAttempt);
 router.post('/leads/:id/rapid-qualify', rapidQualify);
 router.put('/leads/:id/full-qualify', checkSession(TELECALLER_SAP_DB), fullQualify);
 
-// Meetings
+// Meetings — phoneVerifiedGate + qualificationGate chain for physical
 router.post(
   '/leads/:id/zoom-meeting',
   upload.single('paymentProof'),
@@ -51,6 +59,7 @@ router.post(
 );
 router.post(
   '/leads/:id/physical-meeting/schedule',
+  phoneVerifiedGate,
   qualificationGate,
   schedulePhysicalMeeting,
 );
@@ -69,6 +78,8 @@ router.get('/queue/no-response', getNoResponseQueue);
 router.get('/queue/drip', getDripQueue);
 router.get('/queue/idle', getIdleQueue);
 router.get('/queue/dormant', getDormantQueue);
+router.get('/queue/reactivation', getReactivationQueue);
+router.get('/queue/six-month', getSixMonthQueue);
 router.get('/queue/counts', getQueueCounts);
 
 export default router;

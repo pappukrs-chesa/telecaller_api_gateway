@@ -13,8 +13,9 @@ import { dirname, join, resolve } from 'path';
 
 import mysqlMiddleware from './middleware/mysqlMiddleware.js';
 import telecallerRouter from './apis/telecaller/routes/index.js';
-// Redis — optional. Boots gracefully if Redis is unavailable.
+// Redis + BullMQ — optional. Boots gracefully if Redis is unavailable.
 import redis, { isRedisReady } from './config/redis.js';
+import { startWorkers } from './queues/index.js';
 
 const app = express();
 const PORT = process.env.PORT || 4002;
@@ -73,7 +74,9 @@ app.use((err, req, res, _next) => {
   });
 });
 
-app.listen(PORT, () => {
+app.listen(PORT, async () => {
   console.log(`Telecaller API gateway listening on port ${PORT}`);
   console.log(`Redis: ${isRedisReady() ? 'connected' : 'not available (queues disabled)'}`);
+  // Start BullMQ workers (drip engine, etc.) — no-op if Redis unavailable.
+  await startWorkers();
 });

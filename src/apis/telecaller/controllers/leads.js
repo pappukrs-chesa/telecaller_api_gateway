@@ -386,6 +386,59 @@ export const createLead = async (req, res) => {
   }
 };
 
+// PUT /api/telecaller/leads/:id/verify-phone — SOP §1: phone verification gate.
+export const verifyPhone = async (req, res) => {
+  const oppId = Number(req.params.id);
+  if (!Number.isInteger(oppId)) {
+    return res.status(400).json({ success: false, message: 'Invalid lead id' });
+  }
+  try {
+    const result = await promiseQuery(
+      req.db.telecaller,
+      'UPDATE lead_extensions SET phone_verified = TRUE WHERE opportunity_doc_entry = ?',
+      [oppId],
+    );
+    if (!result.affectedRows) {
+      return res.status(404).json({ success: false, message: 'Lead not found' });
+    }
+    res.json({ success: true, message: 'Phone verified', data: { opportunityDocEntry: oppId } });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+};
+
+// POST /api/telecaller/leads/:id/hand-back — Sales hands lead back to telecaller.
+// Sets stage to 'handed_back' so it appears in the Reactivation queue.
+export const handBackLead = async (req, res) => {
+  const oppId = Number(req.params.id);
+  const { reason } = req.body || {};
+  if (!Number.isInteger(oppId)) {
+    return res.status(400).json({ success: false, message: 'Invalid lead id' });
+  }
+  if (!reason) {
+    return res.status(422).json({ success: false, message: 'reason is required' });
+  }
+  try {
+    const result = await promiseQuery(
+      req.db.telecaller,
+      `UPDATE lead_extensions SET
+         stage = 'handed_back',
+         handoff_from = assigned_to,
+         assigned_to = ?,
+         handed_off_at = NOW(),
+         archive_reason = ?
+       WHERE opportunity_doc_entry = ?`,
+      [req.user?.username || 'unknown', reason, oppId],
+    );
+    if (!result.affectedRows) {
+      return res.status(404).json({ success: false, message: 'Lead not found' });
+    }
+    res.json({ success: true, message: 'Lead handed back to telecaller', data: { opportunityDocEntry: oppId } });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+};
+
 // PUT /api/telecaller/leads/:id/timeline — telecaller can move in any
 // direction; salespeople (Track 2) only escalate. The role check is enforced
 // here so the same controller covers both.
