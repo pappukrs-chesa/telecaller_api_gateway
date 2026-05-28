@@ -47,6 +47,26 @@ export const sendQuotationWhatsapp = async (req, res) => {
       });
     }
 
+    // Discount approval gate — block send if discount > threshold without approval
+    const DISCOUNT_THRESHOLD = parseFloat(process.env.DISCOUNT_THRESHOLD_PCT || '15');
+    const discountPct = parseFloat(quotation.discount_pct) || 0;
+    if (discountPct > DISCOUNT_THRESHOLD) {
+      const [approval] = await promiseQuery(
+        req.db.telecaller,
+        `SELECT id, status FROM discount_approvals
+         WHERE quotation_id = ? AND status = 'approved'
+         ORDER BY reviewed_at DESC LIMIT 1`,
+        [qId],
+      );
+      if (!approval) {
+        return res.status(403).json({
+          success: false,
+          message: `Discount ${discountPct}% exceeds ${DISCOUNT_THRESHOLD}% threshold — manager approval required before sending`,
+          code: 'DISCOUNT_APPROVAL_REQUIRED',
+        });
+      }
+    }
+
     const lineItems = await promiseQuery(
       req.db.telecaller,
       'SELECT * FROM quotation_line_items WHERE quotation_id = ? ORDER BY line_number',

@@ -32,6 +32,11 @@ import {
 } from '../controllers/quotations.js';
 import { sendQuotationWhatsapp } from '../controllers/quotationDelivery.js';
 import { getLeadFollowUps, getPendingFollowUps, completeFollowUp } from '../controllers/followUps.js';
+import {
+  getDiscountLimit, getApprovalStatus, requestApproval,
+  approveDiscount, rejectDiscount, getPendingApprovals,
+} from '../controllers/discountApproval.js';
+import { closeLead, getClosureRecord } from '../controllers/closure.js';
 
 const router = express.Router();
 
@@ -91,6 +96,21 @@ router.get('/leads/:id/quotations', getLeadQuotations);
 router.get('/follow-ups/pending', getPendingFollowUps);
 router.get('/leads/:id/follow-ups', getLeadFollowUps);
 router.put('/follow-ups/:id/complete', completeFollowUp);
+
+// Discount approvals (Phase 6)
+router.get('/config/discount-limit', getDiscountLimit);
+router.get('/quotations/:id/approval-status', getApprovalStatus);
+router.post('/quotations/:id/request-approval', requireRole('salesperson', 'manager', 'admin'), requestApproval);
+router.put('/approvals/:id/approve', requireRole('manager', 'admin'), approveDiscount);
+router.put('/approvals/:id/reject', requireRole('manager', 'admin'), rejectDiscount);
+router.get('/approvals/pending', requireRole('manager', 'admin'), getPendingApprovals);
+
+// Closure (Phase 6)
+router.put('/leads/:id/close', requireRole('salesperson', 'manager', 'admin'),
+  upload.fields([{ name: 'signedQuote', maxCount: 1 }, { name: 'advancePaymentProof', maxCount: 1 }]),
+  closeLead,
+);
+router.get('/leads/:id/closure', getClosureRecord);
 
 // Recovery + drip
 router.post('/leads/:id/recovery-whatsapp', sendRecoveryWhatsapp);
