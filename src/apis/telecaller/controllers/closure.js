@@ -174,10 +174,17 @@ async function handleLost(req, res, oppId, ext) {
       message: `lostReason is required — one of: ${VALID_LOST_REASONS.join(', ')}`,
     });
   }
-  if (priceGapRange && !VALID_PRICE_GAPS.includes(priceGapRange)) {
+  // SOP §8: competitor_name and price_gap_range are required for LOST closure
+  if (!competitorName) {
     return res.status(422).json({
       success: false,
-      message: `priceGapRange must be one of: ${VALID_PRICE_GAPS.join(', ')}`,
+      message: 'competitorName is required for LOST closure',
+    });
+  }
+  if (!priceGapRange || !VALID_PRICE_GAPS.includes(priceGapRange)) {
+    return res.status(422).json({
+      success: false,
+      message: `priceGapRange is required — one of: ${VALID_PRICE_GAPS.join(', ')}`,
     });
   }
 
