@@ -63,3 +63,59 @@ export const listEmployees = async (req, res) => {
     });
   }
 };
+
+// ── SAP Items (for quotation builder) ──────────────────────────────
+const ITEMS_CACHE_TTL_MS = 10 * 60 * 1000;
+let itemsCache = null; // { fetchedAt, list }
+
+export const listItems = async (req, res) => {
+  try {
+    if (itemsCache && Date.now() - itemsCache.fetchedAt < ITEMS_CACHE_TTL_MS) {
+      const filtered = applyItemSearch(itemsCache.list, req.query.q);
+      return res.json({ success: true, data: filtered });
+    }
+
+    // Fetch all sellable, valid items from SAP Ashva.
+    // ItemPrices[0].Price is the base price list (Price List 1).
+    const resp = await sapRequest({
+      dbType: TELECALLER_SAP_DB,
+      method: 'get',
+      url: `${BASE_URL}/Items?$filter=SalesItem eq 'tYES' and Valid eq 'tYES'&$select=ItemCode,ItemName,ItemPrices,QuantityOnStock&$orderby=ItemName asc`,
+      headers: { Prefer: 'odata.maxpagesize=1000' },
+    });
+
+    const rows = resp.data?.value || [];
+    const list = rows.map((item) => {
+      // SAP ItemPrices is an array of price-list entries. Index 0 is usually
+      // the base price list. If it has a Price > 0 we use it.
+      const basePrice = item.ItemPrices?.[0]?.Price || 0;
+      return {
+        itemCode: item.ItemCode,
+        itemName: item.ItemName || item.ItemCode,
+        price: basePrice,
+        stock: item.QuantityOnStock ?? 0,
+      };
+    });
+
+    itemsCache = { fetchedAt: Date.now(), list };
+    console.log(`[telecaller] cached ${list.length} SAP items for quotation builder`);
+
+    const filtered = applyItemSearch(list, req.query.q);
+    res.json({ success: true, data: filtered });
+  } catch (err) {
+    console.error('[telecaller/sap/items] error:', err.response?.data || err.message);
+    res.status(500).json({
+      success: false,
+      message: 'Failed to fetch items from SAP',
+      error: err.response?.data || err.message,
+    });
+  }
+};
+
+function applyItemSearch(items, query) {
+  if (!query) return items;
+  const q = query.toLowerCase();
+  return items.filter(
+    (it) => it.itemCode.toLowerCase().includes(q) || it.itemName.toLowerCase().includes(q),
+  );
+}

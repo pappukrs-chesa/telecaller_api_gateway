@@ -359,12 +359,15 @@ export const createLead = async (req, res) => {
 
     const insertSql = `
       INSERT INTO lead_extensions
-        (opportunity_doc_entry, purchase_type, equipment_interest,
+        (opportunity_doc_entry, customer_card_code, customer_name,
+         purchase_type, equipment_interest,
          assigned_to, stage, first_call_route)
-      VALUES (?, ?, ?, ?, ?, 'pending')
+      VALUES (?, ?, ?, ?, ?, ?, ?, 'pending')
     `;
     await promiseQuery(req.db.telecaller, insertSql, [
       oppDocEntry,
+      cardCode,
+      TEST_MODE ? `${TEST_TAG} ${leadName}` : leadName,
       purchaseType || null,
       equipmentInterest || null,
       req.user?.username || ourEmployee || 'unknown',

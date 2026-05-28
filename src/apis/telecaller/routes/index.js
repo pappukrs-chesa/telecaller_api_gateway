@@ -24,8 +24,12 @@ import {
   getReactivationQueue, getSixMonthQueue, getQueueCounts,
 } from '../controllers/queues.js';
 import { getLeadDetail } from '../controllers/leadDetail.js';
-import { listEmployees } from '../controllers/sapRefs.js';
+import { listEmployees, listItems } from '../controllers/sapRefs.js';
 import { whatsappWebhookVerify, whatsappWebhookHandler } from '../controllers/webhooks.js';
+import {
+  createQuotation, getQuotation, updateQuotation,
+  getLeadQuotations, getQuotationVersions, syncQuotationToSap,
+} from '../controllers/quotations.js';
 
 const router = express.Router();
 
@@ -72,13 +76,22 @@ router.put('/meetings/:meetingId/summary', upload.single('meetingSummary'), uplo
 router.get('/meetings/:meetingId/sla', getMeetingSlaStatus);
 router.put('/meetings/:meetingId/confirm-timeline', confirmDecisionTimeline);
 
+// Quotations (Phase 4) — sales track creates + manages quotes
+router.post('/quotations', requireRole('salesperson', 'manager', 'admin'), createQuotation);
+router.get('/quotations/:id', getQuotation);
+router.put('/quotations/:id', requireRole('salesperson', 'manager', 'admin'), updateQuotation);
+router.get('/quotations/:id/versions', getQuotationVersions);
+router.post('/quotations/:id/sync-sap', checkSession(TELECALLER_SAP_DB), requireRole('salesperson', 'manager', 'admin'), syncQuotationToSap);
+router.get('/leads/:id/quotations', getLeadQuotations);
+
 // Recovery + drip
 router.post('/leads/:id/recovery-whatsapp', sendRecoveryWhatsapp);
 router.post('/drip/enter/:id', enterDrip);
 router.post('/drip/exit/:id', exitDrip);
 
-// SAP reference data (active sales employees, etc.)
+// SAP reference data (active sales employees, items for quotation builder, etc.)
 router.get('/sap/employees', checkSession(TELECALLER_SAP_DB), listEmployees);
+router.get('/sap/items', checkSession(TELECALLER_SAP_DB), listItems);
 
 // Queues
 router.get('/queue/pipeline', getPipelineQueue);

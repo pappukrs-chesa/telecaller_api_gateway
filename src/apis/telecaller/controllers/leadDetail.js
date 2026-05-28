@@ -24,7 +24,7 @@ export const getLeadDetail = async (req, res) => {
       return res.status(404).json({ success: false, message: 'Lead not found' });
     }
 
-    const [attempts, drip, meetings, whatsapp] = await Promise.all([
+    const [attempts, drip, meetings, whatsapp, quotations] = await Promise.all([
       promiseQuery(
         req.db.telecaller,
         `SELECT id, attempt_type, attempt_number, outcome, attempted_by, notes, attempted_at
@@ -50,6 +50,12 @@ export const getLeadDetail = async (req, res) => {
          ORDER BY sent_at DESC LIMIT 20`,
         [oppId],
       ),
+      promiseQuery(
+        req.db.telecaller,
+        `SELECT * FROM quotations WHERE opportunity_doc_entry = ? AND is_latest = TRUE
+         ORDER BY created_at DESC`,
+        [oppId],
+      ),
     ]);
 
     res.json({
@@ -60,6 +66,7 @@ export const getLeadDetail = async (req, res) => {
         drip: drip[0] || null,
         meetings,
         whatsapp,
+        quotations,
       },
     });
   } catch (err) {
