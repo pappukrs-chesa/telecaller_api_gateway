@@ -37,6 +37,8 @@ import {
   approveDiscount, rejectDiscount, getPendingApprovals,
 } from '../controllers/discountApproval.js';
 import { closeLead, getClosureRecord } from '../controllers/closure.js';
+import { getDashboardAnalytics } from '../controllers/analytics.js';
+import { getNotifications, getUnreadCount, markRead, markAllRead } from '../controllers/notifications.js';
 
 const router = express.Router();
 
@@ -120,6 +122,15 @@ router.post('/drip/exit/:id', exitDrip);
 // SAP reference data (active sales employees, items for quotation builder, etc.)
 router.get('/sap/employees', checkSession(TELECALLER_SAP_DB), listEmployees);
 router.get('/sap/items', checkSession(TELECALLER_SAP_DB), listItems);
+
+// Analytics (Phase 7)
+router.get('/analytics/dashboard', getDashboardAnalytics);
+
+// Notifications (Phase 7)
+router.get('/notifications', getNotifications);
+router.get('/notifications/count', getUnreadCount);
+router.put('/notifications/:id/read', markRead);
+router.put('/notifications/read-all', markAllRead);
 
 // Queues
 router.get('/queue/pipeline', getPipelineQueue);

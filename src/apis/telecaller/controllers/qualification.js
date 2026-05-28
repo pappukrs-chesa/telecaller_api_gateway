@@ -8,6 +8,7 @@
 
 import { sapRequest } from '../../../utils/SapLogin.js';
 import { TELECALLER_SAP_DB } from '../../../config/apiConfigSetup.js';
+import { syncUdfsToSap } from '../../../utils/sapUdfSync.js';
 
 const BASE_URL = process.env.BASE_URL;
 
@@ -65,6 +66,16 @@ export const rapidQualify = async (req, res) => {
         oppId,
       ],
     );
+
+    // Sync UDFs to SAP (non-blocking)
+    syncUdfsToSap(oppId, {
+      phone_verified: !!phoneVerified,
+      dentist_type: dentistType,
+      practice_type: practiceType,
+      budget_range: budgetRange,
+      purchase_type: purchaseTypeClass,
+      stage: 'rapid_qualified',
+    });
 
     res.json({
       success: true,
@@ -131,6 +142,16 @@ export const fullQualify = async (req, res) => {
     } catch (sapErr) {
       console.warn('fullQualify: SAP patch failed, MySQL state still saved:', sapErr.response?.data || sapErr.message);
     }
+
+    // Sync UDFs to SAP (non-blocking)
+    syncUdfsToSap(oppId, {
+      decision_maker: decisionMaker,
+      dentist_type: dentistType,
+      practice_type: practiceType,
+      budget_range: budgetRange,
+      funding_method: fundingMethod,
+      stage: 'full_qualified',
+    });
 
     res.json({ success: true, message: 'Full qualification saved', data: { opportunityDocEntry: oppId } });
   } catch (err) {

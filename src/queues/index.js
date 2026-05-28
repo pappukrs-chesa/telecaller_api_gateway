@@ -81,7 +81,11 @@ export async function startWorkers() {
       removeOnFail: 10,
     });
 
-    console.log('[Queue] Workers started: drip-messages (every 5m), sla-alerts (every 2m), followup-tasks, idle-scanner (daily)');
+    // Notification processor — handles notification jobs from any module
+    const { default: processNotification } = await import('./processors/notification.processor.js');
+    new Worker('notifications', processNotification, redisConfig.connection ? redisConfig : { connection: redisConfig.connection });
+
+    console.log('[Queue] Workers started: drip-messages (every 5m), sla-alerts (every 2m), followup-tasks, idle-scanner (daily), notifications');
   } catch (err) {
     console.error('[Queue] Failed to start workers:', err.message);
   }
