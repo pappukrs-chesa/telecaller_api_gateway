@@ -39,6 +39,17 @@ export const scheduleZoomMeeting = async (req, res) => {
     });
   }
 
+  // SOP §4A: "If declined, only telecaller may move to timeline funnel."
+  // When design_fee_declined=true, only a telecaller is allowed to log this
+  // meeting (because logging it with declined triggers the timeline move).
+  if (truthy(design_fee_declined) && req.user?.role !== 'telecaller') {
+    return res.status(403).json({
+      success: false,
+      error: 'only_telecaller_can_move_declined',
+      message: 'Only a telecaller may move declined-fee leads to the timeline funnel',
+    });
+  }
+
   try {
     const result = await promiseQuery(
       req.db.telecaller,
@@ -60,17 +71,28 @@ export const scheduleZoomMeeting = async (req, res) => {
       ],
     );
 
+    // Determine next stage based on design fee outcome (SOP §4A):
+    // - fee paid + proof uploaded → sales_handover
+    // - fee declined (telecaller only) → timeline funnel (six_month_funnel)
+    // - neither → zoom_meeting_done (awaiting fee decision)
+    let nextStage = 'zoom_meeting_done';
+    if (truthy(design_fee_paid) && proofUrl) {
+      nextStage = 'sales_handover';
+    } else if (truthy(design_fee_declined)) {
+      nextStage = 'six_month_funnel';
+    }
+
     await promiseQuery(
       req.db.telecaller,
-      `UPDATE lead_extensions SET stage = 'zoom_meeting_done'
-       WHERE opportunity_doc_entry = ? AND stage IN ('new','rapid_qualified','full_qualified')`,
-      [oppId],
+      `UPDATE lead_extensions SET stage = ?
+       WHERE opportunity_doc_entry = ? AND stage IN ('new','rapid_qualified','full_qualified','zoom_meeting_done')`,
+      [nextStage, oppId],
     );
 
     res.status(201).json({
       success: true,
-      message: 'Zoom meeting logged',
-      data: { meetingId: result.insertId, paymentProofUrl: proofUrl },
+      message: `Zoom meeting logged — stage set to ${nextStage}`,
+      data: { meetingId: result.insertId, paymentProofUrl: proofUrl, stage: nextStage },
     });
   } catch (err) {
     console.error('scheduleZoomMeeting error:', err.message);
