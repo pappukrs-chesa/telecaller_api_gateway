@@ -49,6 +49,7 @@ export async function startWorkers() {
 
   try {
     const { default: processDripMessages } = await import('./processors/dripEngine.processor.js');
+    const { default: processSlaChecks } = await import('./processors/slaMeeting.processor.js');
 
     // Drip engine — runs every 5 minutes
     new Worker('drip-messages', processDripMessages, redisConfig.connection ? redisConfig : { connection: redisConfig.connection });
@@ -58,7 +59,15 @@ export async function startWorkers() {
       removeOnFail: 50,
     });
 
-    console.log('[Queue] Workers started: drip-messages (every 5m)');
+    // SLA meeting checker — runs every 2 minutes
+    new Worker('sla-alerts', processSlaChecks, redisConfig.connection ? redisConfig : { connection: redisConfig.connection });
+    await slaQueue.add('sla-check', {}, {
+      repeat: { every: 2 * 60 * 1000 },
+      removeOnComplete: 100,
+      removeOnFail: 50,
+    });
+
+    console.log('[Queue] Workers started: drip-messages (every 5m), sla-alerts (every 2m)');
   } catch (err) {
     console.error('[Queue] Failed to start workers:', err.message);
   }

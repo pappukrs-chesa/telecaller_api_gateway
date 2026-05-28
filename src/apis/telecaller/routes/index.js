@@ -13,7 +13,10 @@ import { login } from '../controllers/auth.js';
 import { createLead, updateTimeline, verifyPhone, handBackLead } from '../controllers/leads.js';
 import { logAttempt } from '../controllers/attempts.js';
 import { rapidQualify, fullQualify } from '../controllers/qualification.js';
-import { scheduleZoomMeeting, schedulePhysicalMeeting } from '../controllers/meetings.js';
+import {
+  scheduleZoomMeeting, schedulePhysicalMeeting,
+  uploadMeetingSummary, getMeetingSlaStatus, confirmDecisionTimeline,
+} from '../controllers/meetings.js';
 import { sendRecoveryWhatsapp } from '../controllers/recovery.js';
 import { enterDrip, exitDrip } from '../controllers/drip.js';
 import {
@@ -63,6 +66,11 @@ router.post(
   qualificationGate,
   schedulePhysicalMeeting,
 );
+
+// Meeting SLAs (Phase 3) — summary upload, SLA status, timeline confirmation
+router.put('/meetings/:meetingId/summary', upload.single('meetingSummary'), uploadMeetingSummary);
+router.get('/meetings/:meetingId/sla', getMeetingSlaStatus);
+router.put('/meetings/:meetingId/confirm-timeline', confirmDecisionTimeline);
 
 // Recovery + drip
 router.post('/leads/:id/recovery-whatsapp', sendRecoveryWhatsapp);

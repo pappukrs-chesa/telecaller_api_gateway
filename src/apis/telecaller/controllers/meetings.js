@@ -78,6 +78,140 @@ export const scheduleZoomMeeting = async (req, res) => {
   }
 };
 
+// PUT /api/telecaller/meetings/:meetingId/summary — upload meeting summary.
+// SOP §4B: must be uploaded within 6h of meeting_at.
+export const uploadMeetingSummary = async (req, res) => {
+  const meetingId = Number(req.params.meetingId);
+  if (!Number.isInteger(meetingId)) {
+    return res.status(400).json({ success: false, message: 'Invalid meeting id' });
+  }
+
+  const summaryUrl = req.file ? `${PROOFS_PUBLIC_PREFIX}/${req.file.filename}` : null;
+  if (!summaryUrl) {
+    return res.status(422).json({ success: false, message: 'Meeting summary file is required' });
+  }
+
+  try {
+    const meetings = await promiseQuery(
+      req.db.telecaller,
+      'SELECT id, meeting_at, meeting_summary_url, sla_summary_breached FROM meeting_records WHERE id = ? AND meeting_type = ?',
+      [meetingId, 'physical'],
+    );
+    if (!meetings.length) {
+      return res.status(404).json({ success: false, message: 'Physical meeting not found' });
+    }
+    const meeting = meetings[0];
+    if (meeting.meeting_summary_url) {
+      return res.status(409).json({ success: false, message: 'Summary already uploaded' });
+    }
+
+    const meetingTime = new Date(meeting.meeting_at);
+    const now = new Date();
+    const hoursElapsed = (now - meetingTime) / (1000 * 60 * 60);
+    const withinSla = hoursElapsed <= 6;
+
+    await promiseQuery(
+      req.db.telecaller,
+      'UPDATE meeting_records SET meeting_summary_url = ?, meeting_summary_uploaded_at = NOW() WHERE id = ?',
+      [summaryUrl, meetingId],
+    );
+
+    res.json({
+      success: true,
+      message: withinSla ? 'Meeting summary uploaded within SLA' : 'Meeting summary uploaded (SLA already breached)',
+      data: { meetingId, summaryUrl, withinSla, hoursElapsed: Math.round(hoursElapsed * 10) / 10 },
+    });
+  } catch (err) {
+    console.error('uploadMeetingSummary error:', err.message);
+    res.status(500).json({ success: false, message: err.message });
+  }
+};
+
+// GET /api/telecaller/meetings/:meetingId/sla — get SLA status for a meeting.
+export const getMeetingSlaStatus = async (req, res) => {
+  const meetingId = Number(req.params.meetingId);
+  if (!Number.isInteger(meetingId)) {
+    return res.status(400).json({ success: false, message: 'Invalid meeting id' });
+  }
+
+  try {
+    const meetings = await promiseQuery(
+      req.db.telecaller,
+      `SELECT id, opportunity_doc_entry, meeting_at, meeting_type,
+              meeting_summary_url, meeting_summary_uploaded_at,
+              quotation_id, decision_timeline_confirmed,
+              sla_summary_breached, sla_quote_breached
+       FROM meeting_records WHERE id = ?`,
+      [meetingId],
+    );
+    if (!meetings.length) {
+      return res.status(404).json({ success: false, message: 'Meeting not found' });
+    }
+    const m = meetings[0];
+    const now = new Date();
+    const meetingTime = new Date(m.meeting_at);
+    const hoursElapsed = (now - meetingTime) / (1000 * 60 * 60);
+
+    const summaryDeadline = new Date(meetingTime.getTime() + 6 * 60 * 60 * 1000);
+    const quoteDeadline = new Date(meetingTime.getTime() + 12 * 60 * 60 * 1000);
+
+    res.json({
+      success: true,
+      data: {
+        meetingId: m.id,
+        meetingType: m.meeting_type,
+        meetingAt: m.meeting_at,
+        hoursElapsed: Math.round(hoursElapsed * 10) / 10,
+        summary: {
+          uploaded: !!m.meeting_summary_url,
+          url: m.meeting_summary_url,
+          uploadedAt: m.meeting_summary_uploaded_at,
+          deadline: summaryDeadline,
+          breached: !!m.sla_summary_breached,
+          remainingMs: Math.max(0, summaryDeadline - now),
+        },
+        quotation: {
+          created: !!m.quotation_id,
+          quotationId: m.quotation_id,
+          deadline: quoteDeadline,
+          breached: !!m.sla_quote_breached,
+          remainingMs: Math.max(0, quoteDeadline - now),
+        },
+        decisionTimelineConfirmed: !!m.decision_timeline_confirmed,
+      },
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+};
+
+// PUT /api/telecaller/meetings/:meetingId/confirm-timeline — post-meeting
+// timeline confirmation. Required before further progression.
+export const confirmDecisionTimeline = async (req, res) => {
+  const meetingId = Number(req.params.meetingId);
+  if (!Number.isInteger(meetingId)) {
+    return res.status(400).json({ success: false, message: 'Invalid meeting id' });
+  }
+
+  try {
+    const result = await promiseQuery(
+      req.db.telecaller,
+      'UPDATE meeting_records SET decision_timeline_confirmed = TRUE WHERE id = ? AND meeting_type = ?',
+      [meetingId, 'physical'],
+    );
+    if (!result.affectedRows) {
+      return res.status(404).json({ success: false, message: 'Physical meeting not found' });
+    }
+    res.json({
+      success: true,
+      message: 'Decision timeline confirmed',
+      data: { meetingId },
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+};
+
 // Round-robin salesperson picker — Track1 §8 Day 5 fallback strategy.
 // Real territory logic lands in Week 2; for now pick whoever has the
 // fewest active assignments.
