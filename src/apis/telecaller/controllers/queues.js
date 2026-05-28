@@ -26,6 +26,8 @@ export const getPipelineQueue = async (req, res) => {
          le.stage,
          le.first_call_route,
          le.assigned_to,
+         le.phone_verified,
+         le.customer_name,
          le.created_at,
          le.updated_at,
          (
