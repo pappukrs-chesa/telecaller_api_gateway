@@ -67,7 +67,21 @@ export async function startWorkers() {
       removeOnFail: 50,
     });
 
-    console.log('[Queue] Workers started: drip-messages (every 5m), sla-alerts (every 2m)');
+    // Follow-up overdue checker — runs as delayed jobs (per-task), no repeatable needed here.
+    // The processor handles individual delayed jobs enqueued by quotationDelivery.js.
+    const { default: processFollowUpCheck } = await import('./processors/followUp.processor.js');
+    new Worker('followup-tasks', processFollowUpCheck, redisConfig.connection ? redisConfig : { connection: redisConfig.connection });
+
+    // Idle lead scanner — runs once daily
+    const { default: processIdleScan } = await import('./processors/idleScanner.processor.js');
+    new Worker('idle-lead-scanner', processIdleScan, redisConfig.connection ? redisConfig : { connection: redisConfig.connection });
+    await idleScannerQueue.add('idle-scan', {}, {
+      repeat: { every: 24 * 60 * 60 * 1000 }, // once per day
+      removeOnComplete: 10,
+      removeOnFail: 10,
+    });
+
+    console.log('[Queue] Workers started: drip-messages (every 5m), sla-alerts (every 2m), followup-tasks, idle-scanner (daily)');
   } catch (err) {
     console.error('[Queue] Failed to start workers:', err.message);
   }

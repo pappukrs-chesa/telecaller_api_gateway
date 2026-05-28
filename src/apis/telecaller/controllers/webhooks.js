@@ -80,6 +80,17 @@ async function handleStatusUpdate(pool, status) {
       `UPDATE whatsapp_messages SET ${statusColumn} = ? WHERE whatsapp_message_id = ?`,
       [ts, messageId],
     ).catch(err => console.warn('[whatsapp-webhook] Status update failed:', err.message));
+
+    // Also update quotations table if this message is linked to a quotation
+    const quotationStatusMap = { delivered: 'delivered', read: 'read' };
+    const qStatus = quotationStatusMap[newStatus];
+    if (qStatus) {
+      await promiseQuery(
+        pool,
+        `UPDATE quotations SET status = ?, ${statusColumn} = ? WHERE wa_message_id = ? AND status != 'accepted' AND status != 'rejected'`,
+        [qStatus, ts, messageId],
+      ).catch(err => console.warn('[whatsapp-webhook] Quotation status update failed:', err.message));
+    }
   }
 
   if (newStatus === 'failed') {

@@ -30,6 +30,8 @@ import {
   createQuotation, getQuotation, updateQuotation,
   getLeadQuotations, getQuotationVersions, syncQuotationToSap,
 } from '../controllers/quotations.js';
+import { sendQuotationWhatsapp } from '../controllers/quotationDelivery.js';
+import { getLeadFollowUps, getPendingFollowUps, completeFollowUp } from '../controllers/followUps.js';
 
 const router = express.Router();
 
@@ -82,7 +84,13 @@ router.get('/quotations/:id', getQuotation);
 router.put('/quotations/:id', requireRole('salesperson', 'manager', 'admin'), updateQuotation);
 router.get('/quotations/:id/versions', getQuotationVersions);
 router.post('/quotations/:id/sync-sap', checkSession(TELECALLER_SAP_DB), requireRole('salesperson', 'manager', 'admin'), syncQuotationToSap);
+router.post('/quotations/:id/send-whatsapp', requireRole('salesperson', 'manager', 'admin'), sendQuotationWhatsapp);
 router.get('/leads/:id/quotations', getLeadQuotations);
+
+// Follow-ups (Phase 5)
+router.get('/follow-ups/pending', getPendingFollowUps);
+router.get('/leads/:id/follow-ups', getLeadFollowUps);
+router.put('/follow-ups/:id/complete', completeFollowUp);
 
 // Recovery + drip
 router.post('/leads/:id/recovery-whatsapp', sendRecoveryWhatsapp);

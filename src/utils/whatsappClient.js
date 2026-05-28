@@ -46,3 +46,68 @@ export const sendWhatsAppTemplate = async ({ to, templateName, languageCode = 'e
 
   return { dryRun: false, messageId: data?.messages?.[0]?.id };
 };
+
+/**
+ * Send a WhatsApp template with a document header (e.g. quotation PDF).
+ * The template must be pre-approved in Meta Business Manager with a document
+ * header component.
+ *
+ * @param {object} opts
+ * @param {string} opts.to — phone number (E.164)
+ * @param {string} opts.templateName — Meta-approved template name
+ * @param {string} opts.languageCode — default 'en'
+ * @param {string} opts.documentUrl — publicly accessible URL of the PDF
+ * @param {string} opts.fileName — display name for the document
+ * @param {string[]} opts.variables — body template variables
+ */
+export const sendWhatsAppDocument = async ({
+  to, templateName, languageCode = 'en',
+  documentUrl, fileName, variables = [],
+}) => {
+  if (DRY_RUN || !WHATSAPP_URL || !ACCESS_TOKEN) {
+    console.log(`[whatsapp:dry-run] doc-template=${templateName} to=${to} file=${fileName}`);
+    return { dryRun: true, messageId: `dry_${Date.now()}` };
+  }
+
+  const components = [];
+
+  // Document header
+  if (documentUrl) {
+    components.push({
+      type: 'header',
+      parameters: [{
+        type: 'document',
+        document: { link: documentUrl, filename: fileName || 'quotation.pdf' },
+      }],
+    });
+  }
+
+  // Body variables
+  if (variables.length) {
+    components.push({
+      type: 'body',
+      parameters: variables.map((v) => ({ type: 'text', text: String(v) })),
+    });
+  }
+
+  const payload = {
+    messaging_product: 'whatsapp',
+    to,
+    type: 'template',
+    template: {
+      name: templateName,
+      language: { code: languageCode },
+      components: components.length ? components : undefined,
+    },
+  };
+
+  const { data } = await axios.post(WHATSAPP_URL, payload, {
+    headers: {
+      Authorization: `Bearer ${ACCESS_TOKEN}`,
+      'Content-Type': 'application/json',
+    },
+    timeout: 15000,
+  });
+
+  return { dryRun: false, messageId: data?.messages?.[0]?.id };
+};
