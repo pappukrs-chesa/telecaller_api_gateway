@@ -20,6 +20,7 @@ export const followUpQueue = new Queue('followup-tasks', redisConfig);
 export const idleScannerQueue = new Queue('idle-lead-scanner', redisConfig);
 export const reactivationScannerQueue = new Queue('reactivation-scanner', redisConfig);
 export const notificationQueue = new Queue('notifications', redisConfig);
+export const sapIngestQueue = new Queue('sap-lead-ingest', redisConfig);
 
 /**
  * Safe job enqueue — only adds if Redis is ready.
@@ -95,7 +96,24 @@ export async function startWorkers() {
     const { default: processNotification } = await import('./processors/notification.processor.js');
     new Worker('notifications', processNotification, redisConfig.connection ? redisConfig : { connection: redisConfig.connection });
 
-    console.log('[Queue] Workers started: drip-messages (every 5m), sla-alerts (every 2m), followup-tasks, idle-scanner (daily), reactivation-scanner (daily), notifications');
+    // SAP lead ingest — runs daily at 06:00 (first run at next 06:00 boundary)
+    const { default: processSapIngest } = await import('./processors/sapIngest.processor.js');
+    new Worker('sap-lead-ingest', processSapIngest, redisConfig.connection ? redisConfig : { connection: redisConfig.connection });
+    const msUntil6am = (() => {
+      const now = new Date();
+      const next6am = new Date(now);
+      next6am.setHours(6, 0, 0, 0);
+      if (next6am <= now) next6am.setDate(next6am.getDate() + 1);
+      return next6am.getTime() - now.getTime();
+    })();
+    await sapIngestQueue.add('sap-ingest', {}, {
+      delay: msUntil6am,
+      repeat: { every: 24 * 60 * 60 * 1000 },
+      removeOnComplete: 10,
+      removeOnFail: 10,
+    });
+
+    console.log('[Queue] Workers started: drip-messages (every 5m), sla-alerts (every 2m), followup-tasks, idle-scanner (daily), reactivation-scanner (daily), notifications, sap-lead-ingest (daily 06:00)');
   } catch (err) {
     console.error('[Queue] Failed to start workers:', err.message);
   }
