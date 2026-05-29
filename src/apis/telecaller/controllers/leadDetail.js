@@ -2,6 +2,13 @@
 // Aggregates everything the LeadDetailView in the dashboard needs in a
 // single round-trip: the extension row, the attempt history, current drip
 // state, and recent meetings. Keeps the frontend from juggling 4 requests.
+//
+// SAP enrichment (Phase 1 — BP Enrichment):
+// After loading the extension row, fetches BusinessPartner data from SAP
+// (phone, email, city, real name) and merges it into the response.
+// Falls back to MySQL values if SAP is unavailable.
+
+import { getBpFromSap } from '../../../utils/sapBpCache.js';
 
 const promiseQuery = (pool, sql, params = []) =>
   new Promise((resolve, reject) => {
@@ -24,7 +31,10 @@ export const getLeadDetail = async (req, res) => {
       return res.status(404).json({ success: false, message: 'Lead not found' });
     }
 
-    const [attempts, drip, meetings, whatsapp, quotations] = await Promise.all([
+    // Fetch SAP BP data in parallel with MySQL queries — non-blocking enrichment
+    const [sapBp, [attempts, drip, meetings, whatsapp, quotations]] = await Promise.all([
+      getBpFromSap(extension.customer_card_code),
+      Promise.all([
       promiseQuery(
         req.db.telecaller,
         `SELECT id, attempt_type, attempt_number, outcome, attempted_by, notes, attempted_at
@@ -61,7 +71,15 @@ export const getLeadDetail = async (req, res) => {
     res.json({
       success: true,
       data: {
-        extension,
+        extension: {
+          ...extension,
+          // SAP BP enrichment — falls back to MySQL values if SAP unavailable
+          customer_name: sapBp?.cardName || extension.customer_name,
+          phone:         sapBp?.phone  || null,
+          phone2:        sapBp?.phone2 || null,
+          email:         sapBp?.email  || null,
+          city:          sapBp?.city   || extension.city,
+        },
         attempts,
         drip: drip[0] || null,
         meetings,

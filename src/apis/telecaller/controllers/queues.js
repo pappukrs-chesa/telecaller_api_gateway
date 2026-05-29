@@ -9,6 +9,8 @@
 // Each view is shaped to match the types in lib/types/lead.ts so the
 // frontend repository layer can drop its mock fixtures without remapping.
 
+import { getBpBatch } from '../../../utils/sapBpCache.js';
+
 const promiseQuery = (pool, sql, params = []) =>
   new Promise((resolve, reject) => {
     pool.query(sql, params, (err, rows) => (err ? reject(err) : resolve(rows)));
@@ -28,6 +30,7 @@ export const getPipelineQueue = async (req, res) => {
          le.assigned_to,
          le.phone_verified,
          le.customer_name,
+         le.customer_card_code,
          le.created_at,
          le.updated_at,
          (
@@ -47,7 +50,20 @@ export const getPipelineQueue = async (req, res) => {
        ORDER BY le.updated_at DESC`,
       [req.user?.username || ''],
     );
-    res.json({ success: true, data: rows });
+
+    // SAP BP enrichment — batch fetch real customer names (NodeCache hits make this fast)
+    const cardCodes = rows.map(r => r.customer_card_code).filter(Boolean);
+    const bpMap = cardCodes.length ? await getBpBatch(cardCodes) : new Map();
+
+    const enriched = rows.map(r => {
+      const bp = bpMap.get(r.customer_card_code);
+      return {
+        ...r,
+        customer_name: bp?.cardName || r.customer_name,
+      };
+    });
+
+    res.json({ success: true, data: enriched });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
   }
