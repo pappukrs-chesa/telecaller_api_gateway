@@ -18,6 +18,7 @@ export const dripQueue = new Queue('drip-messages', redisConfig);
 export const slaQueue = new Queue('sla-alerts', redisConfig);
 export const followUpQueue = new Queue('followup-tasks', redisConfig);
 export const idleScannerQueue = new Queue('idle-lead-scanner', redisConfig);
+export const reactivationScannerQueue = new Queue('reactivation-scanner', redisConfig);
 export const notificationQueue = new Queue('notifications', redisConfig);
 
 /**
@@ -81,11 +82,20 @@ export async function startWorkers() {
       removeOnFail: 10,
     });
 
+    // Reactivation reminder scanner — runs once daily
+    const { default: processReactivationScan } = await import('./processors/reactivation.processor.js');
+    new Worker('reactivation-scanner', processReactivationScan, redisConfig.connection ? redisConfig : { connection: redisConfig.connection });
+    await reactivationScannerQueue.add('reactivation-scan', {}, {
+      repeat: { every: 24 * 60 * 60 * 1000 }, // once per day
+      removeOnComplete: 10,
+      removeOnFail: 10,
+    });
+
     // Notification processor — handles notification jobs from any module
     const { default: processNotification } = await import('./processors/notification.processor.js');
     new Worker('notifications', processNotification, redisConfig.connection ? redisConfig : { connection: redisConfig.connection });
 
-    console.log('[Queue] Workers started: drip-messages (every 5m), sla-alerts (every 2m), followup-tasks, idle-scanner (daily), notifications');
+    console.log('[Queue] Workers started: drip-messages (every 5m), sla-alerts (every 2m), followup-tasks, idle-scanner (daily), reactivation-scanner (daily), notifications');
   } catch (err) {
     console.error('[Queue] Failed to start workers:', err.message);
   }
