@@ -30,7 +30,7 @@ import {
   createQuotation, getQuotation, updateQuotation,
   getLeadQuotations, getQuotationVersions, syncQuotationToSap,
 } from '../controllers/quotations.js';
-import { sendQuotationWhatsapp, retryQuotationSend } from '../controllers/quotationDelivery.js';
+import { previewQuotationPdf, sendQuotationWhatsapp, retryQuotationSend } from '../controllers/quotationDelivery.js';
 import { getLeadFollowUps, getPendingFollowUps, completeFollowUp } from '../controllers/followUps.js';
 import {
   getDiscountLimit, getApprovalStatus, requestApproval,
@@ -96,6 +96,7 @@ router.get('/quotations/:id', getQuotation);
 router.put('/quotations/:id', requireRole('salesperson', 'manager', 'admin'), updateQuotation);
 router.get('/quotations/:id/versions', getQuotationVersions);
 router.post('/quotations/:id/sync-sap', checkSession(TELECALLER_SAP_DB), requireRole('salesperson', 'manager', 'admin'), syncQuotationToSap);
+router.get('/quotations/:id/preview-pdf', previewQuotationPdf);
 router.post('/quotations/:id/send-whatsapp', requireRole('salesperson', 'manager', 'admin'), sendQuotationWhatsapp);
 router.post('/quotations/:id/retry-send', requireRole('salesperson', 'manager', 'admin'), retryQuotationSend);
 router.get('/leads/:id/quotations', getLeadQuotations);

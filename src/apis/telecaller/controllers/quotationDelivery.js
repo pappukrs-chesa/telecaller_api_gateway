@@ -1,3 +1,4 @@
+// GET  /quotations/:id/preview-pdf   — generate PDF on demand, return public URL
 // POST /quotations/:id/send-whatsapp — Phase 5
 // Generate PDF, send via WhatsApp document template.
 // Follow-ups are NOT created here — they are created by the webhook handler
@@ -16,6 +17,41 @@ const SERVER_URL = process.env.SERVER_PUBLIC_URL || 'http://localhost:4002';
 
 const inr = (n) =>
   Number(n).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+// ── GET /quotations/:id/preview-pdf ─────────────────────────────────────
+// Generates the PDF on demand (idempotent — same file path for same version)
+// and returns the public URL. Does NOT change quotation status.
+export const previewQuotationPdf = async (req, res) => {
+  const qId = Number(req.params.id);
+  if (!Number.isInteger(qId)) {
+    return res.status(400).json({ success: false, message: 'Invalid quotation id' });
+  }
+
+  try {
+    const [quotation] = await promiseQuery(
+      req.db.telecaller,
+      'SELECT * FROM quotations WHERE id = ?',
+      [qId],
+    );
+    if (!quotation) {
+      return res.status(404).json({ success: false, message: 'Quotation not found' });
+    }
+
+    const lineItems = await promiseQuery(
+      req.db.telecaller,
+      'SELECT * FROM quotation_line_items WHERE quotation_id = ? ORDER BY line_number',
+      [qId],
+    );
+
+    const { publicUrl } = await generateQuotationPdf(quotation, lineItems);
+    const fullUrl = `${SERVER_URL}${publicUrl}`;
+
+    res.json({ success: true, data: { pdfUrl: fullUrl } });
+  } catch (err) {
+    console.error('previewQuotationPdf error:', err.message);
+    res.status(500).json({ success: false, message: err.message });
+  }
+};
 
 // Shared send logic — used by both sendQuotationWhatsapp and retryQuotationSend.
 const _doSend = async (req, res, qId, phone, customerName) => {
