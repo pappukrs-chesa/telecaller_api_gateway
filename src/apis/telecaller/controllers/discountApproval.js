@@ -3,15 +3,26 @@
 // Endpoints:
 //   GET  /config/discount-limit              — current threshold
 //   GET  /quotations/:id/approval-status     — approval status for a quotation
-//   POST /quotations/:id/request-approval    — request manager approval
-//   PUT  /approvals/:id/approve              — manager approves
-//   PUT  /approvals/:id/reject               — manager rejects
+//   POST /quotations/:id/request-approval    — request manager approval (notifies managers)
+//   PUT  /approvals/:id/approve              — manager approves (notifies requester)
+//   PUT  /approvals/:id/reject               — manager rejects (notifies requester)
 //   GET  /approvals/pending                  — all pending (manager view)
+
+import { notificationQueue, safeAdd } from '../../../queues/index.js';
 
 const promiseQuery = (pool, sql, params = []) =>
   new Promise((resolve, reject) => {
     pool.query(sql, params, (err, rows) => (err ? reject(err) : resolve(rows)));
   });
+
+// Fetch all manager/admin usernames to notify
+async function getManagerUsernames(db) {
+  const rows = await promiseQuery(
+    db,
+    `SELECT username FROM login WHERE role IN ('manager', 'admin') AND active = 1`,
+  );
+  return rows.map(r => r.username);
+}
 
 const DISCOUNT_THRESHOLD = parseFloat(process.env.DISCOUNT_THRESHOLD_PCT || '15');
 
@@ -103,13 +114,31 @@ export const requestApproval = async (req, res) => {
       });
     }
 
+    const requestedBy = req.user?.username || 'unknown';
     const result = await promiseQuery(
       req.db.telecaller,
       `INSERT INTO discount_approvals
          (quotation_id, discount_pct, threshold_pct, requested_by)
        VALUES (?, ?, ?, ?)`,
-      [qId, discountPct, DISCOUNT_THRESHOLD, req.user?.username || 'unknown'],
+      [qId, discountPct, DISCOUNT_THRESHOLD, requestedBy],
     );
+
+    // Notify all managers/admins about the pending approval (non-blocking)
+    getManagerUsernames(req.db.telecaller)
+      .then(managers =>
+        Promise.all(
+          managers.map(mgr =>
+            safeAdd(notificationQueue, 'discount-approval-request', {
+              recipient: mgr,
+              type: 'discount_approval_request',
+              title: `Discount approval requested — ${discountPct}%`,
+              body: `${requestedBy} is requesting a ${discountPct}% discount on quotation #${qId}, which exceeds the ${DISCOUNT_THRESHOLD}% threshold.`,
+              link: `/approvals/${result.insertId}`,
+            }),
+          ),
+        ),
+      )
+      .catch(err => console.warn('[discount-approval] Manager notify failed:', err.message));
 
     res.status(201).json({
       success: true,
@@ -140,13 +169,23 @@ export const approveDiscount = async (req, res) => {
       return res.status(404).json({ success: false, message: 'Pending approval not found' });
     }
 
+    const reviewedBy = req.user?.username || 'unknown';
     await promiseQuery(
       req.db.telecaller,
       `UPDATE discount_approvals
        SET status = 'approved', reviewed_by = ?, reviewed_at = NOW(), review_notes = ?
        WHERE id = ?`,
-      [req.user?.username || 'unknown', notes || null, aId],
+      [reviewedBy, notes || null, aId],
     );
+
+    // Notify the requester that their discount was approved (non-blocking)
+    safeAdd(notificationQueue, 'discount-approved', {
+      recipient: approval.requested_by,
+      type: 'discount_approved',
+      title: `Discount approved — ${approval.discount_pct}%`,
+      body: `${reviewedBy} approved your ${approval.discount_pct}% discount request. You can now send quotation #${approval.quotation_id}.${notes ? ` Note: ${notes}` : ''}`,
+      link: `/leads/quotation/${approval.quotation_id}`,
+    }).catch(err => console.warn('[discount-approval] Requester notify (approve) failed:', err.message));
 
     res.json({
       success: true,
@@ -177,13 +216,23 @@ export const rejectDiscount = async (req, res) => {
       return res.status(404).json({ success: false, message: 'Pending approval not found' });
     }
 
+    const reviewedBy = req.user?.username || 'unknown';
     await promiseQuery(
       req.db.telecaller,
       `UPDATE discount_approvals
        SET status = 'rejected', reviewed_by = ?, reviewed_at = NOW(), review_notes = ?
        WHERE id = ?`,
-      [req.user?.username || 'unknown', notes || null, aId],
+      [reviewedBy, notes || null, aId],
     );
+
+    // Notify the requester that their discount was rejected (non-blocking)
+    safeAdd(notificationQueue, 'discount-rejected', {
+      recipient: approval.requested_by,
+      type: 'discount_rejected',
+      title: `Discount rejected — ${approval.discount_pct}%`,
+      body: `${reviewedBy} rejected your ${approval.discount_pct}% discount request for quotation #${approval.quotation_id}.${notes ? ` Reason: ${notes}` : ' Please revise the discount and resubmit.'}`,
+      link: `/leads/quotation/${approval.quotation_id}`,
+    }).catch(err => console.warn('[discount-approval] Requester notify (reject) failed:', err.message));
 
     res.json({
       success: true,
