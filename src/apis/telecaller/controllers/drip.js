@@ -7,6 +7,8 @@
 // That job reads drip_sequence_state rows where next_message_at <= now and
 // status = 'active', calls the WhatsApp client, then advances the index.
 
+import { pushStageToSap } from '../../../utils/sapStageSync.js';
+
 const promiseQuery = (pool, sql, params = []) =>
   new Promise((resolve, reject) => {
     pool.query(sql, params, (err, rows) => (err ? reject(err) : resolve(rows)));
@@ -65,6 +67,9 @@ export const enterDrip = async (req, res) => {
       [oppId],
     );
 
+    // Push drip state to SAP U_CrmStage (non-blocking; no StageKey change — stage column unchanged)
+    pushStageToSap(oppId, 'six_month_funnel');
+
     res.status(201).json({
       success: true,
       message: 'Lead entered drip track',
@@ -98,6 +103,13 @@ export const exitDrip = async (req, res) => {
     if (!result.affectedRows) {
       return res.status(404).json({ success: false, message: 'No active drip found for lead' });
     }
+
+    // Push current stage back to SAP — drip exit doesn't change the stage column,
+    // but we re-sync to SAP so U_CrmStage is no longer showing six_month_funnel.
+    promiseQuery(req.db.telecaller, 'SELECT stage FROM lead_extensions WHERE opportunity_doc_entry = ?', [oppId])
+      .then(([row]) => { if (row) pushStageToSap(oppId, row.stage); })
+      .catch(() => {});
+
     res.json({ success: true, message: 'Drip exited', data: { opportunityDocEntry: oppId, status, reason } });
   } catch (err) {
     console.error('exitDrip error:', err.message);

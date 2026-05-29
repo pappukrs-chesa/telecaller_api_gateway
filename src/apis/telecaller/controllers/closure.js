@@ -10,6 +10,7 @@
 import { sapRequest } from '../../../utils/SapLogin.js';
 import { TELECALLER_SAP_DB } from '../../../config/apiConfigSetup.js';
 import { PROOFS_PUBLIC_PREFIX } from '../../../config/upload.js';
+import { pushStageToSap } from '../../../utils/sapStageSync.js';
 
 const BASE_URL = process.env.BASE_URL;
 
@@ -151,6 +152,9 @@ async function handleWon(req, res, oppId, ext) {
     [oppId],
   );
 
+  // Push closed_won stage to SAP Opportunity (non-blocking; full enrichment in Phase 3)
+  pushStageToSap(oppId, 'closed_won');
+
   res.json({
     success: true,
     message: 'Lead closed — WON',
@@ -219,6 +223,9 @@ async function handleLost(req, res, oppId, ext) {
     `UPDATE lead_extensions SET stage = ? WHERE opportunity_doc_entry = ?`,
     [newStage, oppId],
   );
+
+  // Push final stage to SAP Opportunity (non-blocking; full enrichment in Phase 3)
+  pushStageToSap(oppId, newStage);
 
   res.json({
     success: true,

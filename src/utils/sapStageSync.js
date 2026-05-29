@@ -1,0 +1,58 @@
+// SAP Stage Sync utility — Phase 2.
+//
+// Pushes the current CRM stage to SAP SalesOpportunities on every
+// stage transition. Updates SalesProbability (header level) and the
+// U_CrmStage UDF so SAP pipeline reports stay in sync with the dashboard.
+//
+// Non-blocking: fires-and-forgets. A SAP failure logs a warning but
+// never breaks the MySQL-side state that was already committed.
+
+import { sapRequest } from './SapLogin.js';
+import { TELECALLER_SAP_DB } from '../config/apiConfigSetup.js';
+
+const BASE_URL = process.env.BASE_URL;
+
+// CRM stage → SAP SalesProbability (header field).
+// StageKey lives on SalesOpportunitiesLines — we don't rewrite lines here.
+const STAGE_PROBABILITY = {
+  new:                        10,
+  rapid_qualified:            20,
+  full_qualified:             35,
+  zoom_meeting_done:          50,
+  physical_meeting_scheduled: 65,
+  sales_handover:             75,
+  quotation_sent:             85,
+  six_month_funnel:           15,
+  handed_back:                10,
+  closed_won:                100,
+  closed_lost:                  0,
+};
+
+/**
+ * Push stage change to SAP SalesOpportunities — fire-and-forget.
+ * Updates SalesProbability + U_CrmStage UDF in a single PATCH.
+ *
+ * @param {number} opportunityDocEntry — SAP Opportunity DocEntry
+ * @param {string} stage              — CRM stage string
+ */
+export function pushStageToSap(opportunityDocEntry, stage) {
+  if (!opportunityDocEntry || !BASE_URL) return;
+
+  const probability = STAGE_PROBABILITY[stage];
+  const payload = {
+    U_CrmStage: stage,
+    ...(probability !== undefined ? { SalesProbability: probability } : {}),
+  };
+
+  sapRequest({
+    dbType: TELECALLER_SAP_DB,
+    method: 'patch',
+    url: `${BASE_URL}/SalesOpportunities(${opportunityDocEntry})`,
+    data: payload,
+  }).catch((err) => {
+    console.warn(
+      `[sap-stage] Push failed for opp ${opportunityDocEntry} (stage=${stage}):`,
+      err.response?.data?.error?.message?.value || err.message,
+    );
+  });
+}

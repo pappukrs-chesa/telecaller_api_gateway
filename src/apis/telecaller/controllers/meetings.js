@@ -7,6 +7,7 @@
 // qualification must be complete) — wired in routes/index.js.
 
 import { PROOFS_PUBLIC_PREFIX } from '../../../config/upload.js';
+import { pushStageToSap } from '../../../utils/sapStageSync.js';
 
 const promiseQuery = (pool, sql, params = []) =>
   new Promise((resolve, reject) => {
@@ -88,6 +89,9 @@ export const scheduleZoomMeeting = async (req, res) => {
        WHERE opportunity_doc_entry = ? AND stage IN ('new','rapid_qualified','full_qualified','zoom_meeting_done')`,
       [nextStage, oppId],
     );
+
+    // Push stage transition to SAP (non-blocking)
+    pushStageToSap(oppId, nextStage);
 
     res.status(201).json({
       success: true,
@@ -287,6 +291,9 @@ export const schedulePhysicalMeeting = async (req, res) => {
        WHERE opportunity_doc_entry = ?`,
       [salesperson, oppId],
     );
+
+    // Push stage transition to SAP (non-blocking)
+    pushStageToSap(oppId, 'physical_meeting_scheduled');
 
     res.status(201).json({
       success: true,

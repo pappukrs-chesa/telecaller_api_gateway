@@ -15,6 +15,7 @@ import { sapRequest } from '../../../utils/SapLogin.js';
 import { TELECALLER_SAP_DB } from '../../../config/apiConfigSetup.js';
 import { getActiveSalesEmployees } from './sapRefs.js';
 import { syncUdfsToSap } from '../../../utils/sapUdfSync.js';
+import { pushStageToSap } from '../../../utils/sapStageSync.js';
 
 const BASE_URL = process.env.BASE_URL;
 const TEST_MODE = process.env.TEST_MODE === 'true';
@@ -446,6 +447,10 @@ export const handBackLead = async (req, res) => {
     if (!result.affectedRows) {
       return res.status(404).json({ success: false, message: 'Lead not found' });
     }
+
+    // Push handed_back stage to SAP (non-blocking)
+    pushStageToSap(oppId, 'handed_back');
+
     res.json({ success: true, message: 'Lead handed back to telecaller', data: { opportunityDocEntry: oppId } });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
