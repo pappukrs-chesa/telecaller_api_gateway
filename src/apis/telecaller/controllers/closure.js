@@ -10,7 +10,6 @@
 import { sapRequest } from '../../../utils/SapLogin.js';
 import { TELECALLER_SAP_DB } from '../../../config/apiConfigSetup.js';
 import { PROOFS_PUBLIC_PREFIX } from '../../../config/upload.js';
-import { pushStageToSap } from '../../../utils/sapStageSync.js';
 
 const BASE_URL = process.env.BASE_URL;
 
@@ -152,8 +151,21 @@ async function handleWon(req, res, oppId, ext) {
     [oppId],
   );
 
-  // Push closed_won stage to SAP Opportunity (non-blocking; full enrichment in Phase 3)
-  pushStageToSap(oppId, 'closed_won');
+  // Enrich SAP Opportunity with WON closure data (non-blocking)
+  const wonToday = new Date().toISOString().split('T')[0];
+  sapRequest({
+    dbType: TELECALLER_SAP_DB,
+    method: 'patch',
+    url: `${BASE_URL}/SalesOpportunities(${oppId})`,
+    data: {
+      SalesProbability: 100,
+      PredictedClosingDate: wonToday,
+      Remarks: `WON | Dispatch: ${dispatchDate} | Installation: ${installationDate}`,
+      U_CrmStage: 'closed_won',
+    },
+  }).catch((err) => {
+    console.warn('[sap-closure] WON patch failed:', err.response?.data?.error?.message?.value || err.message);
+  });
 
   res.json({
     success: true,
@@ -192,17 +204,25 @@ async function handleLost(req, res, oppId, ext) {
     });
   }
 
-  // Try to update SAP Opportunity stage
-  try {
-    await sapRequest({
-      dbType: TELECALLER_SAP_DB,
-      method: 'patch',
-      url: `${BASE_URL}/SalesOpportunities(${oppId})`,
-      data: { Status: 'sos_Lost', Reason: lostReason },
-    });
-  } catch (sapErr) {
-    console.warn('closeLead LOST: SAP Opportunity patch failed (non-blocking):', sapErr.response?.data || sapErr.message);
-  }
+  // Enrich SAP Opportunity with full LOST closure data (non-blocking)
+  const lostToday = new Date().toISOString().split('T')[0];
+  sapRequest({
+    dbType: TELECALLER_SAP_DB,
+    method: 'patch',
+    url: `${BASE_URL}/SalesOpportunities(${oppId})`,
+    data: {
+      Status: 'sos_Lost',
+      Reason: lostReason,
+      SalesProbability: 0,
+      PredictedClosingDate: lostToday,
+      Remarks: `LOST — ${lostReason} | Competitor: ${competitorName} | Gap: ${priceGapRange}${notes ? ` | Notes: ${notes}` : ''}`,
+      U_CrmStage: reactivate ? 'six_month_funnel' : 'closed_lost',
+      U_CompetitorEval: competitorName,
+      U_LostReason: lostReason,
+    },
+  }).catch((err) => {
+    console.warn('[sap-closure] LOST patch failed:', err.response?.data?.error?.message?.value || err.message);
+  });
 
   const reactivate = reactivationFlag === true || reactivationFlag === 'true';
 
@@ -223,9 +243,6 @@ async function handleLost(req, res, oppId, ext) {
     `UPDATE lead_extensions SET stage = ? WHERE opportunity_doc_entry = ?`,
     [newStage, oppId],
   );
-
-  // Push final stage to SAP Opportunity (non-blocking; full enrichment in Phase 3)
-  pushStageToSap(oppId, newStage);
 
   res.json({
     success: true,

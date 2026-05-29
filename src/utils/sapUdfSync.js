@@ -25,6 +25,7 @@ const UDF_MAP = {
   source:               'U_LeadSource',
   city:                 'U_City',
   stage:                'U_CrmStage',
+  lost_reason:          'U_LostReason',
 };
 
 /**
