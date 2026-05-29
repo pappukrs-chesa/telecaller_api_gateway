@@ -41,7 +41,7 @@ export function pushStageToSap(opportunityDocEntry, stage) {
   const probability = STAGE_PROBABILITY[stage];
   const payload = {
     U_CrmStage: stage,
-    ...(probability !== undefined ? { SalesProbability: probability } : {}),
+    ...(probability !== undefined ? { ClosingPercentage: probability } : {}),
   };
 
   sapRequest({

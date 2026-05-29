@@ -49,7 +49,7 @@ export const getDashboardAnalytics = async (req, res) => {
           SUM(CASE WHEN outcome != 'no_answer' AND outcome != 'phone_off' THEN 1 ELSE 0 END) AS connected
         FROM lead_attempts
         WHERE attempted_at >= DATE_SUB(CURDATE(), INTERVAL 7 DAY) ${userFilter}
-        GROUP BY DATE(attempted_at)
+        GROUP BY DATE(attempted_at), DATE_FORMAT(attempted_at, '%a')
         ORDER BY DATE(attempted_at)
       `, [...userParam]),
 
