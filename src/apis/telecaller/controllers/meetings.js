@@ -8,6 +8,8 @@
 
 import { PROOFS_PUBLIC_PREFIX } from '../../../config/upload.js';
 import { pushStageToSap } from '../../../utils/sapStageSync.js';
+import { sendMeetingEmail } from '../../../utils/meetingEmail.js';
+import { getBpFromSap } from '../../../utils/sapBpCache.js';
 
 const promiseQuery = (pool, sql, params = []) =>
   new Promise((resolve, reject) => {
@@ -25,6 +27,7 @@ export const scheduleZoomMeeting = async (req, res) => {
   const {
     meeting_at, layout_shared, design_fee_discussed,
     design_fee_paid, design_fee_declined, notes,
+    extra_emails,
   } = req.body || {};
 
   if (!meeting_at) {
@@ -92,6 +95,37 @@ export const scheduleZoomMeeting = async (req, res) => {
 
     // Push stage transition to SAP (non-blocking)
     pushStageToSap(oppId, nextStage);
+
+    // Send meeting notification emails (non-blocking)
+    const [leadRow] = await promiseQuery(
+      req.db.telecaller,
+      `SELECT le.customer_card_code, le.customer_name, le.equipment_interest, le.budget_range, le.stage,
+              l.email AS telecaller_email
+       FROM lead_extensions le
+       LEFT JOIN login l ON l.username = ?
+       WHERE le.opportunity_doc_entry = ? LIMIT 1`,
+      [req.user?.username || '', oppId],
+    ).catch(() => [null]);
+
+    if (leadRow) {
+      const bp = await getBpFromSap(leadRow.customer_card_code).catch(() => null);
+      const extraEmailList = extra_emails
+        ? extra_emails.split(',').map(e => e.trim()).filter(Boolean)
+        : [];
+      sendMeetingEmail({
+        meetingType: 'zoom',
+        meetingAt: meeting_at,
+        customerName: bp?.cardName || leadRow.customer_name,
+        customerEmail: bp?.email,
+        telecallerName: req.user?.username,
+        telecallerEmail: leadRow.telecaller_email,
+        extraEmails: extraEmailList,
+        equipment: leadRow.equipment_interest,
+        budgetRange: leadRow.budget_range,
+        notes: notes || null,
+        stage: nextStage,
+      }).catch(() => {});
+    }
 
     res.status(201).json({
       success: true,
@@ -261,7 +295,7 @@ export const schedulePhysicalMeeting = async (req, res) => {
     return res.status(400).json({ success: false, message: 'Invalid lead id' });
   }
 
-  const { meetingAt, location } = req.body || {};
+  const { meetingAt, location, extraEmails } = req.body || {};
   if (!meetingAt || !location) {
     return res.status(422).json({ success: false, message: 'meetingAt and location are required' });
   }
@@ -294,6 +328,37 @@ export const schedulePhysicalMeeting = async (req, res) => {
 
     // Push stage transition to SAP (non-blocking)
     pushStageToSap(oppId, 'physical_meeting_scheduled');
+
+    // Send meeting notification emails (non-blocking)
+    const [leadRow] = await promiseQuery(
+      req.db.telecaller,
+      `SELECT le.customer_card_code, le.customer_name, le.equipment_interest, le.budget_range,
+              l.email AS telecaller_email
+       FROM lead_extensions le
+       LEFT JOIN login l ON l.username = ?
+       WHERE le.opportunity_doc_entry = ? LIMIT 1`,
+      [req.user?.username || '', oppId],
+    ).catch(() => [null]);
+
+    if (leadRow) {
+      const bp = await getBpFromSap(leadRow.customer_card_code).catch(() => null);
+      const extraEmailList = Array.isArray(extraEmails)
+        ? extraEmails.filter(Boolean)
+        : (extraEmails ? String(extraEmails).split(',').map(e => e.trim()).filter(Boolean) : []);
+      sendMeetingEmail({
+        meetingType: 'physical',
+        meetingAt: meetingAt,
+        customerName: bp?.cardName || leadRow.customer_name,
+        customerEmail: bp?.email,
+        telecallerName: req.user?.username,
+        telecallerEmail: leadRow.telecaller_email,
+        extraEmails: extraEmailList,
+        equipment: leadRow.equipment_interest,
+        budgetRange: leadRow.budget_range,
+        location,
+        stage: 'physical_meeting_scheduled',
+      }).catch(() => {});
+    }
 
     res.status(201).json({
       success: true,

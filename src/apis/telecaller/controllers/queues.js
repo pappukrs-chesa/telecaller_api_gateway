@@ -25,6 +25,8 @@ export const getPipelineQueue = async (req, res) => {
       `SELECT
          le.opportunity_doc_entry AS id,
          le.equipment_interest    AS equipment,
+         le.source,
+         le.budget_range,
          le.stage,
          le.first_call_route,
          le.assigned_to,

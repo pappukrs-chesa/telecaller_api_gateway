@@ -20,10 +20,9 @@ const promiseQuery = (pool, sql, params = []) =>
 
 // Maps the frontend timeline buckets to a closing-date offset for SAP.
 const TIMELINE_TO_DAYS = {
-  immediate: 14,
-  '1_month': 30,
-  '3_month': 90,
-  '6_plus_month': 180,
+  '1_month':       30,
+  '3_months':      90,
+  '6_plus_months': 180,
 };
 
 export const rapidQualify = async (req, res) => {

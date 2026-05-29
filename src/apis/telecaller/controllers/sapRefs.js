@@ -64,6 +64,41 @@ export const listEmployees = async (req, res) => {
   }
 };
 
+// ── SAP Sources (for lead intake source dropdown) ──────────────────
+const SOURCES_CACHE_TTL_MS = 10 * 60 * 1000;
+let sourcesCache = null; // { fetchedAt, list }
+
+export const listSources = async (req, res) => {
+  try {
+    if (sourcesCache && Date.now() - sourcesCache.fetchedAt < SOURCES_CACHE_TTL_MS) {
+      return res.json({ success: true, data: sourcesCache.list });
+    }
+
+    const resp = await sapRequest({
+      dbType: TELECALLER_SAP_DB,
+      method: 'get',
+      url: `${BASE_URL}/SalesOpportunitySourcesSetup?$select=SequenceNo,Description&$orderby=SequenceNo asc`,
+      headers: { Prefer: 'odata.maxpagesize=200' },
+    });
+
+    const rows = resp.data?.value || [];
+    const list = rows
+      .filter((r) => r.Description)
+      .map((r) => ({ sequenceNo: r.SequenceNo, description: r.Description }));
+
+    sourcesCache = { fetchedAt: Date.now(), list };
+    console.log(`[telecaller] cached ${list.length} SAP sources`);
+    res.json({ success: true, data: list });
+  } catch (err) {
+    console.error('[telecaller/sap/sources] error:', err.response?.data || err.message);
+    res.status(500).json({
+      success: false,
+      message: 'Failed to fetch sources from SAP',
+      error: err.response?.data || err.message,
+    });
+  }
+};
+
 // ── SAP Items (for quotation builder) ──────────────────────────────
 const ITEMS_CACHE_TTL_MS = 10 * 60 * 1000;
 let itemsCache = null; // { fetchedAt, list }

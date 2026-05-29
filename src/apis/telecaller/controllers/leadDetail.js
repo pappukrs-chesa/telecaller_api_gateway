@@ -66,6 +66,7 @@ export const getLeadDetail = async (req, res) => {
          ORDER BY created_at DESC`,
         [oppId],
       ),
+    ]),
     ]);
 
     res.json({

@@ -95,6 +95,10 @@ export const crmLockedGate = (req, res, next) => {
   );
 };
 
+// FormData sends booleans as strings — "true"/"false". Use this helper
+// instead of plain truthiness so "false" isn't treated as truthy.
+const truthy = (v) => v === true || v === 'true' || v === 1 || v === '1';
+
 export const designGate = (req, res, next) => {
   const { layout_shared, design_fee_discussed, design_fee_paid, design_fee_declined } =
     req.body || {};
@@ -106,16 +110,13 @@ export const designGate = (req, res, next) => {
       .status(422)
       .json({ success: false, message: 'design_fee_discussed is required' });
   }
-  // Exactly one fee outcome should be set when fee was discussed.
-  if (design_fee_discussed) {
-    const outcomes = [design_fee_paid, design_fee_declined].filter(Boolean).length;
-    if (outcomes !== 1) {
-      return res.status(422).json({
-        success: false,
-        message:
-          'When design fee is discussed, exactly one of design_fee_paid or design_fee_declined must be true',
-      });
-    }
+  // Paid and declined are mutually exclusive — both true at once is invalid.
+  // "Neither" (discussed but pending) is allowed — stage stays zoom_meeting_done.
+  if (truthy(design_fee_paid) && truthy(design_fee_declined)) {
+    return res.status(422).json({
+      success: false,
+      message: 'design_fee_paid and design_fee_declined cannot both be true',
+    });
   }
   next();
 };

@@ -69,6 +69,10 @@ export default redis;
 
 /**
  * Returns the connection config for BullMQ (it needs its own connections).
+ * lazyConnect: true — BullMQ connections only attempt to connect when a
+ * command is actually sent. Since safeAdd() and startWorkers() both guard
+ * on isRedisReady(), no commands are ever sent when Redis is unavailable,
+ * so no connection errors are logged.
  */
 export const getRedisConfig = () => ({
   connection: {
@@ -76,5 +80,6 @@ export const getRedisConfig = () => ({
     port: parseInt(new URL(REDIS_URL).port || '6379', 10),
     password: new URL(REDIS_URL).password || undefined,
     maxRetriesPerRequest: null,
+    lazyConnect: true,
   },
 });

@@ -24,8 +24,8 @@ const UDF_MAP = {
   competitor_evaluated: 'U_CompetitorEval',
   source:               'U_LeadSource',
   city:                 'U_City',
-  stage:                'U_CrmStage',
   lost_reason:          'U_LostReason',
+  stage:                'U_CrmStage',
 };
 
 /**

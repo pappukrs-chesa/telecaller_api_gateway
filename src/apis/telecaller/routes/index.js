@@ -24,7 +24,7 @@ import {
   getReactivationQueue, getSixMonthQueue, getQueueCounts,
 } from '../controllers/queues.js';
 import { getLeadDetail } from '../controllers/leadDetail.js';
-import { listEmployees, listItems } from '../controllers/sapRefs.js';
+import { listEmployees, listItems, listSources } from '../controllers/sapRefs.js';
 import { whatsappWebhookVerify, whatsappWebhookHandler } from '../controllers/webhooks.js';
 import {
   createQuotation, getQuotation, updateQuotation,
@@ -134,6 +134,7 @@ router.post('/drip/exit/:id', phoneVerifiedGate, exitDrip);
 // SAP reference data (active sales employees, items for quotation builder, etc.)
 router.get('/sap/employees', checkSession(TELECALLER_SAP_DB), listEmployees);
 router.get('/sap/items', checkSession(TELECALLER_SAP_DB), listItems);
+router.get('/sap/sources', checkSession(TELECALLER_SAP_DB), listSources);
 
 // Analytics (Phase 7)
 router.get('/analytics/dashboard', getDashboardAnalytics);
