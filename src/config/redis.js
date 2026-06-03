@@ -12,6 +12,14 @@ const REDIS_URL = process.env.REDIS_URL || 'redis://127.0.0.1:6379';
 let redis = null;
 let isReady = false;
 
+// Resolves the first time Redis fires 'ready' (or 'end' if it gives up). Boot
+// code awaits this so workers don't start before the connection is actually up
+// — the 'ready' event fires asynchronously *after* app.listen()'s callback runs.
+let markReady;
+const readyPromise = new Promise((resolve) => {
+  markReady = resolve;
+});
+
 function createClient() {
   const client = new Redis(REDIS_URL, {
     maxRetriesPerRequest: null,   // BullMQ requirement
@@ -32,6 +40,7 @@ function createClient() {
   client.on('ready', () => {
     isReady = true;
     console.log('[Redis] Ready');
+    markReady(true);
   });
 
   client.on('error', (err) => {
@@ -42,6 +51,13 @@ function createClient() {
 
   client.on('close', () => {
     isReady = false;
+  });
+
+  // Fires when ioredis stops reconnecting (retryStrategy gave up). Unblock any
+  // boot waiter immediately instead of making it wait out the full timeout.
+  client.on('end', () => {
+    isReady = false;
+    markReady(false);
   });
 
   return client;
@@ -59,6 +75,22 @@ try {
  * degrades gracefully when Redis is unavailable.
  */
 export const isRedisReady = () => isReady;
+
+/**
+ * Resolves true once Redis is ready, or false after `timeoutMs` if it never
+ * comes up. Boot code awaits this instead of calling isRedisReady()
+ * synchronously — the 'ready' event fires after app.listen()'s callback, so the
+ * sync check always saw "not ready" and silently skipped worker startup.
+ * Falls back to false so the app still boots when Redis is genuinely down.
+ */
+export const whenRedisReady = (timeoutMs = 10000) => {
+  if (isReady) return Promise.resolve(true);
+  const timeout = new Promise((resolve) => {
+    const t = setTimeout(() => resolve(false), timeoutMs);
+    if (t.unref) t.unref();
+  });
+  return Promise.race([readyPromise, timeout]);
+};
 
 /**
  * The shared Redis connection. May be null if init failed.

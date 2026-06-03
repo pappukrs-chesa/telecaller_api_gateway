@@ -14,7 +14,7 @@ import { dirname, join, resolve } from 'path';
 import mysqlMiddleware, { databases } from './middleware/mysqlMiddleware.js';
 import telecallerRouter from './apis/telecaller/routes/index.js';
 // Redis + BullMQ — optional. Boots gracefully if Redis is unavailable.
-import redis, { isRedisReady } from './config/redis.js';
+import redis, { whenRedisReady } from './config/redis.js';
 import { startWorkers } from './queues/index.js';
 
 const app = express();
@@ -76,9 +76,14 @@ app.use((err, req, res, _next) => {
 
 app.listen(PORT, async () => {
   console.log(`Telecaller API gateway listening on port ${PORT}`);
-  console.log(`Redis: ${isRedisReady() ? 'connected' : 'not available (queues disabled)'}`);
   // Expose DB pool to BullMQ processors (they run outside Express middleware).
   globalThis.__telecallerDb = databases.telecaller;
+  // Wait for Redis to actually connect before starting workers. The 'ready'
+  // event fires asynchronously *after* this callback runs, so the old
+  // synchronous isRedisReady() check here always saw "not ready" and silently
+  // skipped every background worker (drip, SLA, follow-up, idle scanner, etc.).
+  const redisReady = await whenRedisReady();
+  console.log(`Redis: ${redisReady ? 'connected' : 'not available (queues disabled)'}`);
   // Start BullMQ workers (drip, SLA checker, etc.) — no-op if Redis unavailable.
   await startWorkers();
 });
