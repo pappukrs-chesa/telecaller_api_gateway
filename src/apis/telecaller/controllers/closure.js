@@ -158,7 +158,7 @@ async function handleWon(req, res, oppId, ext) {
     method: 'patch',
     url: `${BASE_URL}/SalesOpportunities(${oppId})`,
     data: {
-      SalesProbability: 100,
+      ClosingPercentage: 100,
       PredictedClosingDate: wonToday,
       Remarks: `WON | Dispatch: ${dispatchDate} | Installation: ${installationDate}`,
       U_CrmStage: 'closed_won',
@@ -204,29 +204,15 @@ async function handleLost(req, res, oppId, ext) {
     });
   }
 
-  // Enrich SAP Opportunity with full LOST closure data (non-blocking)
-  const lostToday = new Date().toISOString().split('T')[0];
-  sapRequest({
-    dbType: TELECALLER_SAP_DB,
-    method: 'patch',
-    url: `${BASE_URL}/SalesOpportunities(${oppId})`,
-    data: {
-      Status: 'sos_Lost',
-      Reason: lostReason,
-      SalesProbability: 0,
-      PredictedClosingDate: lostToday,
-      Remarks: `LOST — ${lostReason} | Competitor: ${competitorName} | Gap: ${priceGapRange}${notes ? ` | Notes: ${notes}` : ''}`,
-      U_CrmStage: reactivate ? 'six_month_funnel' : 'closed_lost',
-      U_CompetitorEval: competitorName,
-      U_LostReason: lostReason,
-    },
-  }).catch((err) => {
-    console.warn('[sap-closure] LOST patch failed:', err.response?.data?.error?.message?.value || err.message);
-  });
-
+  // NOTE: declare reactivate BEFORE it is used. It was previously read inside
+  // the SAP patch payload below while declared further down — a temporal-dead-
+  // zone ReferenceError that crashed every LOST closure.
   const reactivate = reactivationFlag === true || reactivationFlag === 'true';
+  const newStage = reactivate ? 'six_month_funnel' : 'closed_lost';
 
-  // Insert closure record
+  // Write the CRM closure record + stage FIRST (system of record), then enrich
+  // SAP. Doing SAP before the DB writes risked marking the opportunity Lost in
+  // SAP while the CRM recorded nothing if a later step failed.
   await promiseQuery(
     req.db.telecaller,
     `INSERT INTO closure_records
@@ -236,13 +222,32 @@ async function handleLost(req, res, oppId, ext) {
     [oppId, lostReason, competitorName || null, priceGapRange || null, reactivate, req.user?.username || 'unknown'],
   );
 
-  // Update lead stage
-  const newStage = reactivate ? 'six_month_funnel' : 'closed_lost';
   await promiseQuery(
     req.db.telecaller,
     `UPDATE lead_extensions SET stage = ? WHERE opportunity_doc_entry = ?`,
     [newStage, oppId],
   );
+
+  // Enrich SAP Opportunity with full LOST closure data (non-blocking, best-effort).
+  // ClosingPercentage is the valid SAP SalesOpportunities field (NOT SalesProbability).
+  const lostToday = new Date().toISOString().split('T')[0];
+  sapRequest({
+    dbType: TELECALLER_SAP_DB,
+    method: 'patch',
+    url: `${BASE_URL}/SalesOpportunities(${oppId})`,
+    data: {
+      Status: 'sos_Lost',
+      Reason: lostReason,
+      ClosingPercentage: 0,
+      PredictedClosingDate: lostToday,
+      Remarks: `LOST — ${lostReason} | Competitor: ${competitorName} | Gap: ${priceGapRange}${notes ? ` | Notes: ${notes}` : ''}`,
+      U_CrmStage: newStage,
+      U_CompetitorEval: competitorName,
+      U_LostReason: lostReason,
+    },
+  }).catch((err) => {
+    console.warn('[sap-closure] LOST patch failed:', err.response?.data?.error?.message?.value || err.message);
+  });
 
   res.json({
     success: true,

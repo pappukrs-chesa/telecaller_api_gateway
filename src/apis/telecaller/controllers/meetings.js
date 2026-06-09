@@ -278,12 +278,12 @@ export const confirmDecisionTimeline = async (req, res) => {
 const pickSalesperson = async (db) => {
   const rows = await promiseQuery(
     db,
-    `SELECT assigned_to, COUNT(*) AS load
+    `SELECT assigned_to, COUNT(*) AS lead_count
        FROM lead_extensions
       WHERE stage NOT IN ('won','lost','dormant','archived')
         AND assigned_to LIKE 'sales:%'
    GROUP BY assigned_to
-   ORDER BY load ASC
+   ORDER BY lead_count ASC
       LIMIT 1`,
   );
   return rows[0]?.assigned_to || 'sales:unassigned';

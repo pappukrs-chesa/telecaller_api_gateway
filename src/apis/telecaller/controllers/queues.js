@@ -247,12 +247,13 @@ export const getQueueCounts = async (req, res) => {
     const [idle] = await promiseQuery(
       req.db.telecaller,
       `SELECT COUNT(*) AS n FROM (
-         SELECT le.opportunity_doc_entry
+         SELECT le.opportunity_doc_entry,
+                DATEDIFF(NOW(), COALESCE(MAX(la.attempted_at), le.updated_at)) AS idle_days
          FROM lead_extensions le
          LEFT JOIN lead_attempts la ON la.opportunity_doc_entry = le.opportunity_doc_entry
          WHERE le.assigned_to = ? AND le.stage NOT IN ('won','lost','dormant','archived')
          GROUP BY le.opportunity_doc_entry
-         HAVING DATEDIFF(NOW(), COALESCE(MAX(la.attempted_at), le.updated_at)) >= ?
+         HAVING idle_days >= ?
        ) sub`,
       [owner, IDLE_DAYS],
     );

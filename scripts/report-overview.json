@@ -1,0 +1,303 @@
+{
+  "title": "TeleCaller CRM — SOP & Build Status",
+  "subtitle": "What the dental-equipment sales SOP requires, how much the app implements today, and what is in progress",
+  "generatedAt": "Prepared 9 June 2026  ·  Build status reconciled against a live end-to-end API test of the running system",
+  "footer": "TeleCaller CRM — SOP & Build Status  ·  Chesa Dental",
+  "sop": {
+    "purpose": "The SOP governs Chesa's end-to-end dental equipment sales process — from raw lead intake through qualification, meetings, quotation, and closure. Its stated objective (SOP Section 1) is \"to create a disciplined, transparent, and accountable sales system that eliminates leakage and improves conversion rates.\" In plain terms: it forces every dental-equipment deal through a fixed sequence of validated stages with hard gates, mandatory data, SLA timers, and role-based controls so that leads cannot silently leak out of the pipeline, salespeople cannot sandbag or downgrade deals, and quotations/discounts stay tightly controlled and auditable inside the company's own system.",
+    "overview": "The SOP is a 9-section disciplined sales pipeline. A lead can only be created with a fixed set of mandatory fields and a verified phone number; it cannot advance until the telecaller completes six qualification fields. Movement along the pipeline is gated at every step. Meetings are split into a designer-led Zoom track and a physical-meeting track, the latter carrying strict 6-hour and 12-hour SLAs whose breach locks all further CRM action. Quotations must be generated only inside the sales app (no external PDFs), auto-numbered and version-controlled, and delivered exclusively through the official WhatsApp API; follow-ups only begin once the quote is confirmed \"Delivered\". Discounts beyond a set limit require manager approval, follow-ups run on an automated T+1/3/7/14-day cadence (no lead idle beyond 14 days), and closure (WON or LOST) demands outcome-specific proof, with LOST reactivation candidates auto-routed back into the 6+ month funnel. Timeline urgency is role-controlled: only the telecaller may lengthen a horizon, while salespeople may only increase urgency.",
+    "stages": [
+      {
+        "number": "1",
+        "title": "Objective / Purpose",
+        "summary": "Defines why the SOP exists: to build a disciplined, transparent, accountable sales system that stops lead leakage and lifts conversion. This is the governing intent behind every downstream gate and rule.",
+        "keyRules": [
+          "Goal: eliminate leakage and improve conversion rates",
+          "System must be disciplined, transparent, and accountable",
+          "Every subsequent stage exists to enforce this discipline through hard gates and mandatory data"
+        ]
+      },
+      {
+        "number": "2",
+        "title": "Lead Entry Requirements (Lead Creation / Validation)",
+        "summary": "Every new lead must capture a fixed set of mandatory fields and pass phone verification before it can exist in the pipeline. Phone verification is the master gate — nothing moves without it.",
+        "keyRules": [
+          "Mandatory at entry: Lead source, City, Purchase type (New Setup / Upgrade / Replacement / Expansion), Equipment interest",
+          "Phone verification is mandatory",
+          "Leads cannot move stages without phone verification (hard gate)"
+        ]
+      },
+      {
+        "number": "3",
+        "title": "Telecaller Qualification (Mandatory Fields)",
+        "summary": "Before a lead can enter any bucket, the telecaller must complete all six qualification fields. Incomplete qualification is a hard block on bucket movement.",
+        "keyRules": [
+          "Six mandatory fields: Decision maker status, Buying timeline (1 Month / 3 Months / 6+ Months), Budget range, Competitor being evaluated, Funding method (Cash / Loan / Not Sure), Purchase type classification",
+          "Incomplete qualification blocks bucket movement (all six required, no partial advance)"
+        ]
+      },
+      {
+        "number": "4",
+        "title": "Bucket A – Meeting Agreed: A1 Zoom Meeting (Designer Led)",
+        "summary": "The designer-led Zoom track where a layout is presented and the design fee is handled. Outcome routing depends on whether the design fee is paid (proof required, move to Sales Handover) or declined (telecaller-only move to the timeline funnel).",
+        "keyRules": [
+          "Layout must be presented",
+          "Estimate range must be shared",
+          "Design fee must be discussed",
+          "If design fee paid: upload payment proof, then move to Sales Handover",
+          "If design fee declined: ONLY the telecaller may move the lead to the timeline funnel (salesperson blocked)"
+        ]
+      },
+      {
+        "number": "5",
+        "title": "Bucket A – Meeting Agreed: A2 Physical Meeting (SLA-Enforced)",
+        "summary": "The in-person meeting track with strict SLA timers. A missed quotation SLA locks all further CRM actions on the lead, making timely documentation non-optional.",
+        "keyRules": [
+          "Meeting summary must be uploaded within 6 hours of the meeting",
+          "Quotation must be generated inside the system within 12 hours",
+          "Decision timeline must be confirmed",
+          "Failure to upload the quote locks all further CRM actions on that lead"
+        ]
+      },
+      {
+        "number": "6",
+        "title": "Quotation Process (System Generated Only)",
+        "summary": "All quotations are created exclusively inside the sales app — no external PDFs — and are auto-numbered and version-controlled. Delivery happens only via the official WhatsApp API, and over-limit discounts require manager approval.",
+        "keyRules": [
+          "All quotations must be created inside the sales app",
+          "Quotes are auto-numbered and version controlled",
+          "Sent directly via the official WhatsApp API",
+          "Delivery status must show 'Delivered' before follow-ups activate",
+          "Discount beyond the allowed limit requires manager approval",
+          "No external PDF uploads allowed"
+        ]
+      },
+      {
+        "number": "7",
+        "title": "Follow-Up Protocol",
+        "summary": "An automated follow-up cadence that triggers only after a quote is delivered, running at fixed intervals. Each follow-up must log an objection and a next action, and no lead may go stale beyond 14 days.",
+        "keyRules": [
+          "Triggered only after the quotation is delivered",
+          "Cadence: 24 hours, 3 days, 7 days, 14 days",
+          "Each follow-up must log an objection type and a next action date",
+          "No lead may remain idle beyond 14 days without an update"
+        ]
+      },
+      {
+        "number": "8",
+        "title": "Timeline Control Rule (Role-Based)",
+        "summary": "Governs who may change a lead's buying horizon to prevent deal sandbagging. Lengthening a timeline is reserved for telecallers; salespeople may only push urgency up.",
+        "keyRules": [
+          "Only the telecaller may move a lead to a longer horizon",
+          "A salesperson may only increase urgency, never downgrade the timeline"
+        ]
+      },
+      {
+        "number": "9",
+        "title": "Closure Rules (WON / LOST)",
+        "summary": "Defines the outcome-specific proof required to close a lead. WON requires fulfillment documentation; LOST requires competitive intelligence, with reactivation candidates auto-rerouted into the long-horizon funnel.",
+        "keyRules": [
+          "To mark WON: Signed quotation, Advance payment proof, Dispatch date, Installation date",
+          "To mark LOST: Lost reason, Competitor name, Price difference range, Reactivation flag",
+          "If the reactivation flag is Yes, the lead auto-moves to the 6+ Month funnel"
+        ]
+      }
+    ],
+    "sourceNote": "Primary extraction was done directly from the Word source 'C:\\Users\\India\\Downloads\\Dental_Equipment_Sales_SOP (1).docx' by unzipping it and reading word/document.xml (the .docx opened and parsed cleanly — the full SOP text was recovered verbatim, no fallback to GAP_ANALYSIS.md was needed). The nine stages, mandatory fields, and exact rule wording above are taken faithfully from that document's Sections 1-8 (note: the source labels its closure section \"8. Closure Rules\" while also having a separate \"7. Timeline Control Rule\" — I preserved the source's actual section order, presenting Timeline Control before Closure). I also cross-referenced the secondary file 'C:\\Users\\India\\Downloads\\Dental_Sales_App_Implementation_Spec_v2 (1).docx' (also extracted via document.xml) to confirm stage intent and the SOP-to-implementation mapping; its Section 11 \"SOP Cross-Reference & Gap Resolution Log\" explicitly traces each implementation rule back to its SOP section, which corroborated the extracted SOP wording. All descriptive summaries are my plain-English paraphrase; the keyRules bullets use the source document's actual wording/values."
+  },
+  "build": {
+    "sections": [
+      {
+        "sopArea": "Lead Creation & Validation (SOP §1)",
+        "status": "PARTIAL",
+        "percent": 80,
+        "built": [
+          "Lead intake UI (lead-intake-form.tsx) with source, city, purchase_type, equipment_interest capture",
+          "Backend POST /leads creates SAP Business Partner + SalesOpportunity in Ashva Live (verified working end-to-end)",
+          "Phone verification gate: PUT /leads/:id/verify-phone + phoneVerifiedGate blocks all stage movement until verified (verified working, RBAC 17/17)",
+          "Pipeline cards show phone-verified badge (red Unverified / green check)",
+          "SAP UDF sync wired (sapUdfSync.js with U_LeadSource/U_City/U_CompetitorEval) and lead lifecycle/stage sync"
+        ],
+        "gaps": [
+          "B6 (HIGH): POST /leads 500s when budget is omitted — toNumericBudget() writes 0 to SAP MaxLocalTotal, which Ashva rejects (must be >0). budget is not a required field. Deterministic.",
+          "B7 (HIGH): static IN_STATE_CODE map out of sync with SAP — state='Karnataka' (KA) 500s; only unknown names fall back to OTH, not invalid codes. Maharashtra works.",
+          "Both surface SAP -5002 as a leaked 500 rather than a clean 422; orphan SAP BPs can be left behind when later validation fails (findOrCreateBusinessPartner runs before budget/interest checks)"
+        ]
+      },
+      {
+        "sopArea": "Qualification — Rapid + Full (SOP §2)",
+        "status": "BUILT",
+        "percent": 92,
+        "built": [
+          "rapid-qualify + full-qualify endpoints verified working; full-qualify also syncs to SAP",
+          "Universal qualification gate enforces all 6 fields (decision_maker, timeline, budget_range, competitor_evaluated, funding_method, purchase_type_class) — only a full qualify clears it, by design",
+          "Gate correctly blocks bucket movement on every stage transition (zoom, physical, drip, close, hand-back, quotation)",
+          "Frontend qualification checklist (rapid-qualification-form.tsx + lead-detail QualificationTab) shows X-of-6 progress with green/red per field"
+        ],
+        "gaps": [
+          "B11 (MED): invalid ENUM input (e.g. dentistType='general', purchaseType='new_clinic') returns 500 'Data truncated for column...' instead of a clean 422 — no allow-list validation before the UPDATE"
+        ]
+      },
+      {
+        "sopArea": "Timeline Control / Permission Logic (SOP §3)",
+        "status": "BUILT",
+        "percent": 85,
+        "built": [
+          "PUT /leads/:id/timeline with 3-tier urgency ranking (6_plus_months=1, 3_months=2, 1_month=3)",
+          "Salesperson downgrade blocked (403 timeline_downgrade_blocked); telecaller can move both directions",
+          "Frontend role-aware timeline dropdown — disabled/locked options with '(cannot downgrade)' labels for salespeople"
+        ],
+        "gaps": [
+          "Salesperson role cannot be fully exercised live yet — login.role ENUM lacks 'salesperson' (B17), so manager/admin stand in for those gates; the downgrade rule is enforced in code but not end-to-end verified with a real salesperson user",
+          "Primarily a Track 2 concern; lightly exercised in this telecaller-focused test pass"
+        ]
+      },
+      {
+        "sopArea": "Zoom Meeting — Designer-Led (SOP §4A)",
+        "status": "BUILT",
+        "percent": 88,
+        "built": [
+          "POST /leads/:id/zoom-meeting — all 3 outcomes (layout_shared/estimate/fee discussed) persist correctly (verified working)",
+          "Payment-proof upload via multer; design_fee_paid + proof auto-moves stage to sales_handover",
+          "design_fee_declined role gate correct: only telecaller may move declined leads to the timeline/six-month funnel (salesperson blocked 403) — verified",
+          "Gate chain (phone-verified + qualification + design gate) enforced in correct order"
+        ],
+        "gaps": [
+          "B8 (MED): when a lead is already in a terminal stage, the response and SAP push report a stage transition the guarded UPDATE didn't actually apply (no affectedRows check) → SAP/DB divergence",
+          "B13 (LOW): a non-empty invalid meeting_at (e.g. 'notadate') 500s 'Column cannot be null' instead of 422",
+          "Payment proof stored locally, not pushed to SAP Attachments2"
+        ]
+      },
+      {
+        "sopArea": "Physical Meeting + SLA Enforcement (SOP §4B)",
+        "status": "BROKEN",
+        "percent": 45,
+        "built": [
+          "Endpoints + UI all exist: POST /physical-meeting/schedule, PUT /meetings/:id/summary (6h SLA), GET /meetings/:id/sla, PUT /meetings/:id/confirm-timeline",
+          "BullMQ slaMeeting worker runs every 2 min — flags sla_summary_breached (6h) and sla_quote_breached (12h), auto-locks CRM on quote breach",
+          "crmLockedGate returns 423 and blocks all actions on lock; frontend shows 'Quote overdue' banner + greyed buttons",
+          "GET /meetings/:id/sla returns deadlines/remaining-ms correctly; summary + confirm-timeline gate checks are correct"
+        ],
+        "gaps": [
+          "B1 (CRITICAL): POST /physical-meeting/schedule ALWAYS 500s — pickSalesperson() (meetings.js:281) uses 'COUNT(*) AS load', and LOAD is a reserved MySQL word that isn't back-ticked. Confirmed in source. One-line fix.",
+          "This transitively blocks the happy paths for uploadMeetingSummary and confirmDecisionTimeline (both need a physical meeting row only this endpoint can create) — so the entire §4B handover flow is non-functional today",
+          "B15 (LOW): getMeetingSlaStatus 'breached' flags read stored columns set only by the 2-min job, so they lag the real deadline"
+        ]
+      },
+      {
+        "sopArea": "Quotation Builder (SOP §5)",
+        "status": "BUILT",
+        "percent": 90,
+        "built": [
+          "Full quotation-builder.tsx UI: SAP product picker, line-item table, GST tax calc (0/5/12/18/28%), discount %, real-time grand total, validity + payment terms, version history",
+          "Backend create/get/update(version)/list/versions all verified working; totals math verified; auto-numbering DE-YYYY-MM-XXXX (Redis INCR with MySQL fallback)",
+          "Versioning enforces immutability (previous is_latest=FALSE); role-gated to salesperson/manager/admin",
+          "POST /quotations/:id/sync-sap reaches SAP Quotations endpoint, stores DocEntry, prevents duplicate sync (409)"
+        ],
+        "gaps": [
+          "sync-sap success not fully verified end-to-end in the test pass (blocked only by upstream SAP tax/item data quirks, not by gateway code)",
+          "preview-pdf returns JSON {pdfUrl} rather than application/pdf (the file at the URL is a valid PDF) — works as designed but not what a caller might expect"
+        ]
+      },
+      {
+        "sopArea": "WhatsApp Quote Delivery (SOP §6)",
+        "status": "PARTIAL",
+        "percent": 65,
+        "built": [
+          "PDF generation works; access token authenticates; POST /quotations/:id/send-whatsapp + retry-send endpoints exist and are role-gated",
+          "Inbound webhook (GET verify + POST status) handles sent/delivered/read + replies — all gates and webhook handling verified correct",
+          "Follow-up tasks correctly created on status=delivered (not on send), per SOP"
+        ],
+        "gaps": [
+          "B5 (HIGH, config): send 500s — Meta template 'chesa_quotation_v1' is not registered/approved (Meta #132001 'Template name does not exist'). Code path is fine; this is environment config.",
+          "B5b (LOW): SERVER_PUBLIC_URL unset, so the PDF link sent to Meta is http://localhost:4002/... which Meta cannot fetch — must also be fixed for real delivery",
+          "B9 (MED): retry-send is structurally unreachable — a synchronous hard send failure leaves status 'draft' (never 'failed'); only the delivery webhook sets 'failed', so the retry button can't trigger"
+        ]
+      },
+      {
+        "sopArea": "Discount Control / Approval (SOP §7)",
+        "status": "BUILT",
+        "percent": 90,
+        "built": [
+          "Full lifecycle verified working: GET /config/discount-limit, request-approval, approve, reject, pending list",
+          "Role gates correct (approve/reject require manager/admin); send disabled above threshold",
+          "Manager notification on request + requester notified on approve/reject (notificationQueue), with escalation wiring"
+        ],
+        "gaps": [
+          "B10 (MED): env var name mismatch — .env defines DISCOUNT_LIMIT_PCT but code reads DISCOUNT_THRESHOLD_PCT, so the configured threshold is ignored and always defaults to 15%",
+          "Re-requesting approval on an already-approved quote creates a fresh pending approval + re-notifies (dup guard only checks status='pending')"
+        ]
+      },
+      {
+        "sopArea": "Follow-Up Automation (SOP §8)",
+        "status": "BUILT",
+        "percent": 85,
+        "built": [
+          "follow_up_tasks model + GET /follow-ups/pending, GET /leads/:id/follow-ups, PUT /follow-ups/:id/complete — all validations verified correct",
+          "BullMQ followUp + idleScanner + reactivation workers all start and run (worker startup race fixed this session — all 7 workers confirmed running)",
+          "Tasks auto-created on quote delivered; idle scanner (>14d) and reactivation reminder jobs wired; frontend follow-up-list.tsx UI"
+        ],
+        "gaps": [
+          "complete happy-path not verified live because no follow-up rows existed during the test (rows are only created by the delivered webhook, which is blocked by the WhatsApp template B5) — automation is wired but the full create→complete loop is unproven end-to-end",
+          "Manager escalation on idle lightly verified"
+        ]
+      },
+      {
+        "sopArea": "Closure — WON / LOST (SOP §9)",
+        "status": "PARTIAL",
+        "percent": 70,
+        "built": [
+          "WON path verified working end-to-end (lead 2855 → closed_won): signed_quote + advance_payment_proof upload, dispatch/install dates, and graceful no-SAP-order when no quote exists",
+          "closure-form.tsx UI with required LOST fields (competitor_name, price_gap_range) and reactivation flag",
+          "GET /leads/:id/closure read endpoint works; phone + qualification gates enforced on close"
+        ],
+        "gaps": [
+          "B2 (CRITICAL): LOST closure ALWAYS 500s — closure.js reads 'reactivate' at line 219 but declares it at line 227 (temporal-dead-zone ReferenceError). Confirmed in source. Nothing is written; SOP §9 LOST path is dead. One-line fix (hoist the const).",
+          "B2b (MED): the SAP SalesOpportunities PATCH fires before DB writes and uses invalid field SalesProbability:0 (should be ClosingPercentage) — lead 2850 may show sos_Lost in SAP but open in CRM (SAP/CRM divergence)"
+        ]
+      },
+      {
+        "sopArea": "Queues, Analytics & Notifications (cross-cutting)",
+        "status": "PARTIAL",
+        "percent": 75,
+        "built": [
+          "All 7 queue LIST endpoints work (pipeline, no-response, drip, idle, dormant, reactivation, six-month) with matching UI views",
+          "Telecaller analytics dashboard works (200); weekly call-trend GROUP BY fixed this session",
+          "Notifications fully working (list, unread count, mark read/all); SAP reference data endpoints (employees/items/sources) work"
+        ],
+        "gaps": [
+          "B3 (HIGH): GET /queue/counts 500s ('Unknown column le.updated_at in HAVING') — one shared try/catch means ALL sidebar badge counts fail. One-line fix.",
+          "B4 (HIGH): manager/admin analytics dashboard 500s on a GROUP BY only_full_group_by violation (team-view query) — managers/admins cannot load their dashboard at all; telecaller own-data view is unaffected"
+        ]
+      }
+    ],
+    "overallNarrative": "Track 1 (Telecaller) is substantially built and, per today's live end-to-end API test (2026-06-09, ground truth over the older May-28 trackers), largely working. The core spine - JWT auth + RBAC (17/17), lead intake with real SAP BP/Opportunity creation, the phone-verified to qualification to CRM-lock gate chain, rapid/full qualification, Zoom 4A, the quotation builder (line items, GST, versioning, auto-numbering, SAP sync), discount approval, drip/recovery, follow-up scaffolding, queue list views, notifications, and telecaller analytics - is implemented end-to-end with matching Next.js UI and verified working. All 7 BullMQ background workers now start (a startup race was fixed this session). The gaps are a handful of sharp, mostly one-line bugs rather than missing features: physical-meeting scheduling 500s on a reserved SQL word ('AS load', confirmed at meetings.js:281), which also blocks meeting-summary/timeline-confirm; LOST closure 500s on a temporal-dead-zone const (closure.js:219 vs :227, confirmed) while WON works; manager/admin analytics 500s on a GROUP BY violation (telecaller view works); /queue/counts 500s on a HAVING-clause column; lead-create 500s when budget is omitted or for stale state codes; and WhatsApp send fails purely on an unregistered Meta template plus an unset public URL (config, not code). Net: the telecaller workflow is real and demoable, with three one-line code fixes (B1/B2/B3) and a couple of config items between the current state and a clean green run. What remains beyond these is polish (ENUM 422s, SAP/DB write ordering, retry reachability) plus the entire Track 2 sales side and the merge into the production chesa_api_gateway. Note: the trackers overstate in places (marking Phases 5-7 PENDING when those endpoints are in fact built and tested) and the GAP_ANALYSIS is stale - this status reconciles everything against the June-9 live test.",
+    "trackNote": "Track 2 (Sales) is effectively ~0% as a standalone, independently deployed track. Important nuance: much of what the SOP assigns to the sales side - the quotation builder, WhatsApp delivery, discount approval, physical-meeting SLAs, and closure - has actually been built inside the telecaller gateway and is role-gated to salesperson/manager/admin, so the sales capabilities exist in code even though no separate Sales app/track has been stood up. A real 'salesperson' user cannot even exist yet because the login.role ENUM is missing that value (defect B17), so manager/admin currently stand in for those role gates. The dedicated sales workflows (sales-handover UX, designer/sales hand-off polish, salesperson onboarding) are unbuilt. Separately, the whole telecaller module was deliberately written to mirror the chesa_api_gateway subrouter pattern for a future merge into the production gateway (port 4000); that merge is designed for but NOT yet executed and remains outstanding, along with adopting the main gateway's sapRequest() utility at merge time.",
+    "overallPercent": 72
+  },
+  "work": {
+    "summary": "Stabilizing built telecaller flows by fixing live-test bugs and finishing meeting and automation polish before the sales track.",
+    "inProgress": [
+      "Just fixed the background automation engine that failed to start on boot now launches all seven automated jobs",
+      "Fixing physical-meeting scheduling which currently errors every time and blocks the in-person meeting and sales-handover flow",
+      "Fixing lead closure marked as Lost which currently errors and saves nothing",
+      "Fixing the sidebar queue counters which currently fail to load their badge numbers",
+      "Fixing the manager and admin team-performance dashboard which currently will not load",
+      "Registering the approved WhatsApp message template so quotes can actually be sent to customers",
+      "Hardening new-lead creation so a missing budget or unrecognized state returns a clear message instead of a server error"
+    ],
+    "nextUp": [
+      "Validating dropdown inputs so bad data returns a clear message instead of a raw database error",
+      "Correcting the discount-limit setting so the configured threshold is actually applied instead of a default",
+      "Making the WhatsApp retry-send work properly after a failed send",
+      "Adding manager escalation alerts for leads that sit idle with no activity",
+      "Expanding the data fields synced into SAP and keeping SAP in step with the CRM"
+    ],
+    "notStarted": [
+      "Building the salesperson side of the app Track 2 which has not been started",
+      "Adding the role and timeline rules that govern what salespeople can and cannot change",
+      "Merging the telecaller system into the main production gateway chesa_api_gateway",
+      "Final production polish and deployment readiness"
+    ]
+  }
+}

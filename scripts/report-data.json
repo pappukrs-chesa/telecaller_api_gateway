@@ -1,0 +1,100 @@
+{
+  "title": "TeleCaller CRM — Live API Test Report",
+  "subtitle": "End-to-end A–Z test of the Telecaller API gateway vs live MySQL + SAP B1 Ashva",
+  "generatedAt": "2026-06-09  ·  14 functional areas  ·  ~249 scenarios  ·  curl against the running server",
+  "footer": "TeleCaller CRM — API Test Report",
+  "overallSummary": "The core is solid: auth, RBAC, lead intake, qualification, the SOP gate chain, quotation builder, discount approval, drip, queue list views and notifications all work and enforce the SOP rules. Four flows are broken or unusable — three from one-line bugs: physical-meeting scheduling (reserved SQL word), LOST closure (const used before declaration), the manager/admin analytics dashboard (GROUP BY), and WhatsApp quote send (unregistered Meta template). The BullMQ worker startup race was fixed this session.",
+  "stats": { "totalEndpoints": 249, "passed": 226, "failed": 9, "warn": 8, "blocked": 6 },
+  "fixesApplied": [
+    { "title": "BullMQ worker startup race", "detail": "app.js now awaits a new whenRedisReady() promise (redis.js) before startWorkers(). Previously the sync isRedisReady() check ran before Redis's async 'ready' event, so all 7 background workers silently never started. Confirmed on boot: all of drip, sla-alerts, followup, idle-scanner, reactivation, notifications, sap-lead-ingest now start." },
+    { "title": "SAP stage-sync field + telecaller analytics GROUP BY (earlier)", "detail": "sapStageSync.js uses ClosingPercentage (not the invalid SalesProbability); telecaller-path analytics GROUP BY fixed (telecaller dashboard now 200). Note: the manager/admin analytics query is separate and is still broken — see B4." }
+  ],
+  "criticalBugs": [
+    { "severity": "critical", "title": "B1 — Physical-meeting scheduling always 500s", "endpoint": "POST /leads/:id/physical-meeting/schedule", "detail": "Every call 500s with a SQL syntax error after gates pass. The entire SOP §4B physical-meeting → sales-handover flow is dead, and it blocks meeting-summary + timeline-confirmation testing too.", "rootCause": "meetings.js pickSalesperson() ~line 281 uses 'COUNT(*) AS load'. LOAD is a reserved MySQL keyword and isn't back-ticked, so the query fails to parse. Fix: rename to AS lead_count (and the ORDER BY)." },
+    { "severity": "critical", "title": "B2 — LOST closure always 500s", "endpoint": "PUT /leads/:id/close (outcome=lost)", "detail": "Every valid LOST closure 500s: 'Cannot access reactivate before initialization'. Nothing is written (closure record stays null). SOP §9 LOST path is dead. Side effect: the non-blocking SAP patch fires first and can mark the opportunity sos_Lost while the CRM records nothing (SAP/CRM divergence).", "rootCause": "closure.js handleLost() reads 'reactivate' at line 219 but declares 'const reactivate' at line 227 (temporal dead zone). Fix: hoist the declaration above the SAP patch; also reorder DB-write before SAP, and use ClosingPercentage not SalesProbability." },
+    { "severity": "high", "title": "B3 — GET /queue/counts returns 500", "endpoint": "GET /queue/counts", "detail": "'Unknown column le.updated_at in having clause'. The whole dashboard sidebar badge-count object fails.", "rootCause": "queues.js getQueueCounts() idle sub-query references le.updated_at in HAVING but only selects opportunity_doc_entry. Fix: add le.updated_at (or the aliased DATEDIFF) to the inner SELECT." },
+    { "severity": "high", "title": "B4 — Manager/Admin analytics dashboard 500s", "endpoint": "GET /analytics/dashboard (manager/admin)", "detail": "500 for both manager and admin every call: only_full_group_by on 'mtg.meetings_week'. Telecaller own-data view works. Managers/admins cannot load their dashboard. This is a DIFFERENT query from the telecaller weekly-trend GROUP BY fixed earlier.", "rootCause": "analytics.js team-breakdown query (~124-158) GROUP BY le.assigned_to but selects non-aggregated derived columns att.calls_today, att.connected_today, mtg.meetings_week, cls.won, cls.lost. Fix: wrap those 5 in MAX()." },
+    { "severity": "high", "title": "B5 — WhatsApp quote send fails (Meta template not registered)", "endpoint": "POST /quotations/:id/send-whatsapp", "detail": "500 'Request failed with status code 404'. Meta: (#132001) template name chesa_quotation_v1 does not exist in en. PDF gen works and the token authenticates — purely the missing template. Latent: SERVER_PUBLIC_URL unset, so the PDF link sent to Meta is localhost (unfetchable) even after the template is fixed.", "rootCause": "Config/environment: register/approve chesa_quotation_v1 (or repoint WA_QUOTE_TEMPLATE) and set SERVER_PUBLIC_URL." },
+    { "severity": "high", "title": "B6 — Lead create 500s when 'budget' omitted", "endpoint": "POST /leads", "detail": "All required fields valid but no budget → 500 SAP -5002 'Potential Amount must be > 0'. budget is not a required field, so a caller omitting it gets an opaque 500.", "rootCause": "leads.js toNumericBudget() returns 0 for absent budget; SAP MaxLocalTotal/MaxSystemTotal must be >0. Fix: require budget (400) or default non-zero." },
+    { "severity": "high", "title": "B7 — Lead create state-code map out of sync with SAP", "endpoint": "POST /leads", "detail": "state='Karnataka' → 500 SAP -5002 'KA does not exist'. Maharashtra (MH) works. Any state whose hardcoded code is missing from Ashva's master fails as an opaque 500.", "rootCause": "leads.js IN_STATE_CODE static map; resolveStateCode only falls back to OTH on an unknown name, not an unknown code. Fix: validate against the live SAP state list / fall back to OTH on SAP reject; return 422 not 500." }
+  ],
+  "sections": [
+    { "name": "1. Auth & RBAC", "status": "WORKING", "summary": "17/17. JWT auth + requireRole enforced with correct status codes; gate ordering correct (phone/CRM gates run before role gate).", "rows": [
+      { "method": "POST", "endpoint": "/login", "scenario": "valid / wrong-pw / missing / unknown", "verdict": "PASS", "evidence": "200+token / 401 / 400 / 404" },
+      { "method": "GET", "endpoint": "/follow-ups/pending", "scenario": "no token / garbage / tampered JWT", "verdict": "PASS", "evidence": "all 401; valid token 200" },
+      { "method": "POST/PUT", "endpoint": "/quotations, /approvals/:id/approve, /leads/:id/hand-back", "scenario": "telecaller blocked, manager/admin allowed", "verdict": "PASS", "evidence": "403 insufficient_role for telecaller; mgr/admin clear the gate" }
+    ], "bugs": [] },
+    { "name": "2. Lead intake & lifecycle", "status": "PARTIAL", "summary": "Happy path + validation solid; verify-phone, detail, timeline, hand-back all correct. Two SAP-surfaced create bugs.", "rows": [
+      { "method": "POST", "endpoint": "/leads", "scenario": "valid (Maharashtra, emp 12, budget)", "verdict": "PASS", "evidence": "201 opportunityDocEntry+cardCode" },
+      { "method": "POST", "endpoint": "/leads", "scenario": "state=Karnataka", "verdict": "FAIL", "evidence": "500 SAP -5002 'KA does not exist' (B7)" },
+      { "method": "POST", "endpoint": "/leads", "scenario": "budget omitted", "verdict": "FAIL", "evidence": "500 SAP -5002 'Potential Amount > 0' (B6)" },
+      { "method": "POST", "endpoint": "/leads", "scenario": "missing fields / bad interestLevel / bad employee", "verdict": "PASS", "evidence": "400 / 400 / 422" }
+    ], "bugs": [] },
+    { "name": "3. Qualification (rapid/full + gate)", "status": "WORKING", "summary": "Gate requires all 6 fields, so only FULL-qualify clears it (by design). Rapid-qualify alone never passes — confirmed.", "rows": [
+      { "method": "PUT", "endpoint": "/leads/:id/full-qualify", "scenario": "all 7 fields valid", "verdict": "PASS", "evidence": "200; SAP PATCH non-fatal on failure" },
+      { "method": "POST", "endpoint": "/leads/:id/physical-meeting/schedule", "scenario": "qual gate after rapid-only", "verdict": "PASS", "evidence": "400 qualification_incomplete [decision_maker, funding_method]" },
+      { "method": "POST/PUT", "endpoint": "rapid/full-qualify", "scenario": "invalid ENUM value", "verdict": "WARN", "evidence": "500 'Data truncated' instead of 422 (B11)" }
+    ], "bugs": [] },
+    { "name": "4. Call attempts + gates", "status": "WORKING", "summary": "Auto attempt-number; recovery flag on 4th no-response; phoneVerifiedGate correct. crm-locked 423 path not API-triggerable.", "rows": [
+      { "method": "POST", "endpoint": "/leads/:id/attempt", "scenario": "unverified lead → gate; then valid outcomes", "verdict": "PASS", "evidence": "403 then 201; triggerRecovery=true on 4th no_response" },
+      { "method": "POST", "endpoint": "/leads/:id/attempt", "scenario": "outcome='banana'", "verdict": "FAIL", "evidence": "500 'Data truncated for column outcome' (B11)" }
+    ], "bugs": [] },
+    { "name": "5. Zoom meeting (§4A)", "status": "WORKING", "summary": "All three fee outcomes persist (paid→sales_handover, declined→six_month_funnel, neither→zoom_meeting_done). Declined-fee is telecaller-only — manager & admin both 403.", "rows": [
+      { "method": "POST", "endpoint": "/leads/:id/zoom-meeting", "scenario": "design_fee_paid + proof file", "verdict": "PASS", "evidence": "201 stage=sales_handover, proof saved" },
+      { "method": "POST", "endpoint": "/leads/:id/zoom-meeting", "scenario": "declined as manager/admin", "verdict": "PASS", "evidence": "403 only_telecaller_can_move_declined" },
+      { "method": "POST", "endpoint": "/leads/:id/zoom-meeting", "scenario": "re-log on terminal-stage lead", "verdict": "WARN", "evidence": "reports stage change that DB UPDATE didn't apply → SAP/DB divergence (B8)" }
+    ], "bugs": [] },
+    { "name": "6. Physical meeting + SLA (§4B)", "status": "BROKEN", "summary": "SLA GET works and all gates/validation correct, but the schedule happy path is dead, which also blocks summary + confirm-timeline.", "rows": [
+      { "method": "POST", "endpoint": "/leads/:id/physical-meeting/schedule", "scenario": "valid, fully-qualified lead", "verdict": "FAIL", "evidence": "500 SQL syntax error near 'load' (B1, CRITICAL)" },
+      { "method": "GET", "endpoint": "/meetings/:id/sla", "scenario": "SLA countdown", "verdict": "PASS", "evidence": "200 full payload (deadlines, remainingMs)" },
+      { "method": "PUT", "endpoint": "/meetings/:id/summary & /confirm-timeline", "scenario": "happy path", "verdict": "BLOCKED", "evidence": "no physical meeting row creatable (B1)" }
+    ], "bugs": [] },
+    { "name": "7. Quotation builder", "status": "WORKING", "summary": "Create / versioning / preview-PDF / role gates all correct; totals math verified; auto-number DE-YYYY-MM-XXXX. sync-sap reaches SAP (blocked only by SAP item/IGST data).", "rows": [
+      { "method": "POST", "endpoint": "/quotations", "scenario": "manager, 2 line items + 10% disc", "verdict": "PASS", "evidence": "201 DE-2026-06-0002, totals verified" },
+      { "method": "PUT", "endpoint": "/quotations/:id", "scenario": "update → new immutable version", "verdict": "PASS", "evidence": "v2 created, v1 is_latest=0, stale-version PUT 404" },
+      { "method": "GET", "endpoint": "/quotations/:id/preview-pdf", "scenario": "generate PDF", "verdict": "WARN", "evidence": "returns JSON {pdfUrl}; file is valid PDF (expectation mismatch)" }
+    ], "bugs": [] },
+    { "name": "8. WhatsApp delivery", "status": "PARTIAL", "summary": "Webhooks fully correct (verify 200/403, handler always 200, crash-safe); all send/retry gates correct; the actual send is blocked by config.", "rows": [
+      { "method": "GET/POST", "endpoint": "/webhooks/whatsapp", "scenario": "verify + status/inbound/malformed", "verdict": "PASS", "evidence": "200 echo / 403 wrong token / 200 robust" },
+      { "method": "POST", "endpoint": "/quotations/:id/send-whatsapp", "scenario": "manager, fake phone (live)", "verdict": "FAIL", "evidence": "500; Meta (#132001) template chesa_quotation_v1 not registered (B5)" },
+      { "method": "POST", "endpoint": "/quotations/:id/retry-send", "scenario": "after send failure", "verdict": "WARN", "evidence": "unreachable: status stays 'draft', never 'failed' (B9)" }
+    ], "bugs": [] },
+    { "name": "9. Discount approval", "status": "WORKING", "summary": "Full lifecycle correct: request (role-gated, >threshold), approve/reject (manager/admin), pending list, canSend flip. One config bug.", "rows": [
+      { "method": "POST", "endpoint": "/quotations/:id/request-approval", "scenario": "25% disc as manager / telecaller", "verdict": "PASS", "evidence": "201 / 403; within-threshold 409; duplicate 409" },
+      { "method": "PUT", "endpoint": "/approvals/:id/approve|reject", "scenario": "manager approves/rejects", "verdict": "PASS", "evidence": "200, status+reviewer persisted, removed from pending" },
+      { "method": "GET", "endpoint": "/config/discount-limit", "scenario": "threshold config", "verdict": "WARN", "evidence": ".env DISCOUNT_LIMIT_PCT never read; code reads DISCOUNT_THRESHOLD_PCT (B10)" }
+    ], "bugs": [] },
+    { "name": "10. Follow-ups", "status": "WORKING", "summary": "All validations correct (objectionType + nextActionDate required, 404/400/401). Happy-path complete blocked — rows only created by the delivered-webhook chain.", "rows": [
+      { "method": "GET", "endpoint": "/follow-ups/pending & /leads/:id/follow-ups", "scenario": "list", "verdict": "PASS", "evidence": "200 (empty in staging); 400 on bad id" },
+      { "method": "PUT", "endpoint": "/follow-ups/:id/complete", "scenario": "validation + nonexistent", "verdict": "PASS", "evidence": "422 missing fields / 404 not found" },
+      { "method": "PUT", "endpoint": "/follow-ups/:id/complete", "scenario": "happy path", "verdict": "BLOCKED", "evidence": "no follow_up_tasks rows reachable via API" }
+    ], "bugs": [] },
+    { "name": "11. Closure (WON/LOST) §9", "status": "PARTIAL", "summary": "WON works end-to-end incl. correct no-SAP-order when no quotation exists. LOST is completely broken.", "rows": [
+      { "method": "PUT", "endpoint": "/leads/:id/close", "scenario": "WON, multipart files + dates", "verdict": "PASS", "evidence": "200 closed_won, sapOrderDocEntry=null (no quote), re-close 409" },
+      { "method": "PUT", "endpoint": "/leads/:id/close", "scenario": "LOST, valid fields", "verdict": "FAIL", "evidence": "500 'Cannot access reactivate before initialization' (B2, CRITICAL)" },
+      { "method": "PUT", "endpoint": "/leads/:id/close", "scenario": "gate order + validation", "verdict": "PASS", "evidence": "401/403/400/422/404 all correct" }
+    ], "bugs": [] },
+    { "name": "12. Drip & recovery", "status": "WORKING", "summary": "enter/exit/re-entry/double-exit + gates all correct; persistence verified. Recovery negative cases correct.", "rows": [
+      { "method": "POST", "endpoint": "/drip/enter/:id", "scenario": "full lifecycle on qualified lead", "verdict": "PASS", "evidence": "201 enter, re-entry resets, exit 200, double-exit 404" },
+      { "method": "POST", "endpoint": "/leads/:id/recovery-whatsapp", "scenario": "live send to fake number", "verdict": "WARN", "evidence": "Meta rejects (safe); mapped to 500, Meta payload hidden (B16)" }
+    ], "bugs": [] },
+    { "name": "13. Queues (list views)", "status": "PARTIAL", "summary": "All 7 list endpoints return 200 with correct shape + SAP-enriched names; auth enforced. Only the counts endpoint is broken.", "rows": [
+      { "method": "GET", "endpoint": "/queue/pipeline,no-response,drip,idle,dormant,reactivation,six-month", "scenario": "all 7 list views", "verdict": "PASS", "evidence": "200 {success,data[]}; pipeline shows SAP-enriched names" },
+      { "method": "GET", "endpoint": "/queue/counts", "scenario": "sidebar badge counts", "verdict": "FAIL", "evidence": "500 'Unknown column le.updated_at in having clause' (B3)" }
+    ], "bugs": [] },
+    { "name": "14. Analytics / Notifications / SAP refs", "status": "PARTIAL", "summary": "Notifications (list/count/read/read-all) + SAP refs (employees/items/sources) work; telecaller analytics works; manager/admin analytics broken.", "rows": [
+      { "method": "GET", "endpoint": "/analytics/dashboard", "scenario": "telecaller own-data", "verdict": "PASS", "evidence": "200 today/pipeline/recentActivity" },
+      { "method": "GET", "endpoint": "/analytics/dashboard", "scenario": "manager & admin team view", "verdict": "FAIL", "evidence": "500 only_full_group_by on mtg.meetings_week (B4)" },
+      { "method": "GET", "endpoint": "/sap/employees,/items,/sources & /notifications*", "scenario": "reference data + notifications", "verdict": "PASS", "evidence": "200 across the board; auth enforced" }
+    ], "bugs": [] }
+  ],
+  "recommendations": [
+    "Ship the 3 one-line code fixes first (lowest risk, highest value): B1 back-tick/rename `AS load`, B2 hoist `const reactivate`, B3 add le.updated_at to the inner SELECT — restores physical-meeting scheduling, LOST closure, and sidebar counts.",
+    "Fix B4: wrap the 5 analytics team-view columns in MAX() — unblocks the entire manager/admin dashboard.",
+    "Config: register the chesa_quotation_v1 Meta template + set SERVER_PUBLIC_URL (B5); rename the discount-threshold env var so DISCOUNT_LIMIT_PCT is actually read (B10).",
+    "Harden lead create: require/default budget (B6) and validate state against SAP (B7) — turn SAP -5002 500s into clean 422s.",
+    "Add ENUM allow-list validation across attempts/qualification/leads (B11) so bad input returns 422, not a leaked DB 500.",
+    "Reorder closure SAP-vs-DB writes + fix SalesProbability→ClosingPercentage (B2b); set status='failed' on synchronous send failure so retry-send works (B9).",
+    "Schema: add 'salesperson' to the login.role ENUM before the sales track goes live (B17)."
+  ]
+}

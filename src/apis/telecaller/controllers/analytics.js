@@ -125,11 +125,11 @@ export const getDashboardAnalytics = async (req, res) => {
           SELECT
             le.assigned_to AS username,
             COUNT(DISTINCT le.opportunity_doc_entry) AS total_leads,
-            COALESCE(att.calls_today, 0) AS calls_today,
-            COALESCE(att.connected_today, 0) AS connected_today,
-            COALESCE(mtg.meetings_week, 0) AS meetings_week,
-            COALESCE(cls.won, 0) AS won,
-            COALESCE(cls.lost, 0) AS lost
+            COALESCE(MAX(att.calls_today), 0) AS calls_today,
+            COALESCE(MAX(att.connected_today), 0) AS connected_today,
+            COALESCE(MAX(mtg.meetings_week), 0) AS meetings_week,
+            COALESCE(MAX(cls.won), 0) AS won,
+            COALESCE(MAX(cls.lost), 0) AS lost
           FROM lead_extensions le
           LEFT JOIN (
             SELECT attempted_by,
