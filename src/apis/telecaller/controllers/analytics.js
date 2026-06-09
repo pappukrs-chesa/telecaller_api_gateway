@@ -34,8 +34,8 @@ export const getDashboardAnalytics = async (req, res) => {
       promiseQuery(db, `
         SELECT
           COUNT(*) AS total_calls,
-          SUM(CASE WHEN outcome != 'no_answer' AND outcome != 'phone_off' THEN 1 ELSE 0 END) AS connected,
-          SUM(CASE WHEN outcome = 'no_answer' THEN 1 ELSE 0 END) AS no_answer
+          SUM(CASE WHEN outcome != 'no_response' THEN 1 ELSE 0 END) AS connected,
+          SUM(CASE WHEN outcome = 'no_response' THEN 1 ELSE 0 END) AS no_answer
         FROM lead_attempts
         WHERE DATE(attempted_at) = CURDATE() ${userFilter}
       `, [...userParam]),
@@ -46,7 +46,7 @@ export const getDashboardAnalytics = async (req, res) => {
           DATE_FORMAT(attempted_at, '%a') AS day,
           DATE(attempted_at) AS date,
           COUNT(*) AS calls,
-          SUM(CASE WHEN outcome != 'no_answer' AND outcome != 'phone_off' THEN 1 ELSE 0 END) AS connected
+          SUM(CASE WHEN outcome != 'no_response' THEN 1 ELSE 0 END) AS connected
         FROM lead_attempts
         WHERE attempted_at >= DATE_SUB(CURDATE(), INTERVAL 7 DAY) ${userFilter}
         GROUP BY DATE(attempted_at), DATE_FORMAT(attempted_at, '%a')
@@ -134,7 +134,7 @@ export const getDashboardAnalytics = async (req, res) => {
           LEFT JOIN (
             SELECT attempted_by,
               COUNT(*) AS calls_today,
-              SUM(CASE WHEN outcome != 'no_answer' AND outcome != 'phone_off' THEN 1 ELSE 0 END) AS connected_today
+              SUM(CASE WHEN outcome != 'no_response' THEN 1 ELSE 0 END) AS connected_today
             FROM lead_attempts
             WHERE DATE(attempted_at) = CURDATE()
             GROUP BY attempted_by

@@ -3,10 +3,16 @@
 // is attempt 4 with outcome=no_response signals the caller to fire the
 // recovery WhatsApp template via the dedicated endpoint.
 
+import { enumValidationError } from '../../../utils/dbErrors.js';
+
 const promiseQuery = (pool, sql, params = []) =>
   new Promise((resolve, reject) => {
     pool.query(sql, params, (err, rows) => (err ? reject(err) : resolve(rows)));
   });
+
+// Allowed values for the lead_attempts ENUM columns (migrations/002).
+const VALID_OUTCOMES = ['no_response', 'wrong_number', 'not_interested', 'call_back_requested', 'engaged', 'replied'];
+const VALID_ATTEMPT_TYPES = ['call', 'whatsapp_recovery', 'retry_call'];
 
 export const logAttempt = async (req, res) => {
   const oppId = Number(req.params.id);
@@ -17,6 +23,19 @@ export const logAttempt = async (req, res) => {
   }
   if (!outcome) {
     return res.status(400).json({ success: false, message: 'outcome is required' });
+  }
+  // Validate ENUM values up front → clean 422 instead of a raw MySQL 500.
+  if (!VALID_OUTCOMES.includes(outcome)) {
+    return res.status(422).json({
+      success: false, error: 'invalid_field_value',
+      message: `Invalid outcome "${outcome}". Expected one of: ${VALID_OUTCOMES.join(', ')}`,
+    });
+  }
+  if (attempt_type && !VALID_ATTEMPT_TYPES.includes(attempt_type)) {
+    return res.status(422).json({
+      success: false, error: 'invalid_field_value',
+      message: `Invalid attempt_type "${attempt_type}". Expected one of: ${VALID_ATTEMPT_TYPES.join(', ')}`,
+    });
   }
 
   try {
@@ -47,6 +66,7 @@ export const logAttempt = async (req, res) => {
       data: { attemptNumber: nextNumber, triggerRecovery },
     });
   } catch (err) {
+    if (enumValidationError(res, err)) return;
     console.error('logAttempt error:', err.message);
     res.status(500).json({ success: false, message: err.message });
   }

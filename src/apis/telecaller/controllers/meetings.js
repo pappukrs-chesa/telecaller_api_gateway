@@ -33,6 +33,11 @@ export const scheduleZoomMeeting = async (req, res) => {
   if (!meeting_at) {
     return res.status(422).json({ success: false, message: 'meeting_at is required' });
   }
+  // Reject a non-empty but unparseable date here → clean 422 (otherwise
+  // new Date('notadate') becomes Invalid Date and MySQL 500s on a NOT NULL col).
+  if (Number.isNaN(new Date(meeting_at).getTime())) {
+    return res.status(422).json({ success: false, message: 'meeting_at is not a valid date/time' });
+  }
 
   const proofUrl = req.file ? `${PROOFS_PUBLIC_PREFIX}/${req.file.filename}` : null;
 
@@ -298,6 +303,9 @@ export const schedulePhysicalMeeting = async (req, res) => {
   const { meetingAt, location, extraEmails } = req.body || {};
   if (!meetingAt || !location) {
     return res.status(422).json({ success: false, message: 'meetingAt and location are required' });
+  }
+  if (Number.isNaN(new Date(meetingAt).getTime())) {
+    return res.status(422).json({ success: false, message: 'meetingAt is not a valid date/time' });
   }
 
   try {

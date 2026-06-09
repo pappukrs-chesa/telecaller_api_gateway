@@ -10,6 +10,7 @@ import { sapRequest } from '../../../utils/SapLogin.js';
 import { TELECALLER_SAP_DB } from '../../../config/apiConfigSetup.js';
 import { syncUdfsToSap } from '../../../utils/sapUdfSync.js';
 import { pushStageToSap } from '../../../utils/sapStageSync.js';
+import { enumValidationError } from '../../../utils/dbErrors.js';
 
 const BASE_URL = process.env.BASE_URL;
 
@@ -44,7 +45,7 @@ export const rapidQualify = async (req, res) => {
     await promiseQuery(
       req.db.telecaller,
       `UPDATE lead_extensions SET
-         phone_verified = ?,
+         phone_verified = COALESCE(?, phone_verified),
          dentist_type = ?,
          practice_type = ?,
          budget_range = ?,
@@ -55,7 +56,10 @@ export const rapidQualify = async (req, res) => {
          stage = CASE WHEN stage = 'new' THEN 'rapid_qualified' ELSE stage END
        WHERE opportunity_doc_entry = ?`,
       [
-        !!phoneVerified,
+        // Only change phone_verified when the caller explicitly sends it —
+        // otherwise COALESCE keeps the existing value (rapid-qualify used to
+        // silently reset a verified lead to unverified).
+        phoneVerified === undefined ? null : (phoneVerified ? 1 : 0),
         dentistType || null,
         practiceType || null,
         budgetRange || null,
@@ -83,6 +87,7 @@ export const rapidQualify = async (req, res) => {
       data: { opportunityDocEntry: oppId, route: routeSelection },
     });
   } catch (err) {
+    if (enumValidationError(res, err)) return;
     console.error('rapidQualify error:', err.message);
     res.status(500).json({ success: false, message: err.message });
   }
@@ -155,6 +160,7 @@ export const fullQualify = async (req, res) => {
 
     res.json({ success: true, message: 'Full qualification saved', data: { opportunityDocEntry: oppId } });
   } catch (err) {
+    if (enumValidationError(res, err)) return;
     console.error('fullQualify error:', err.message);
     res.status(500).json({ success: false, message: err.message });
   }

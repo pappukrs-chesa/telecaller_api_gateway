@@ -16,6 +16,7 @@ import { TELECALLER_SAP_DB } from '../../../config/apiConfigSetup.js';
 import { getActiveSalesEmployees } from './sapRefs.js';
 import { syncUdfsToSap } from '../../../utils/sapUdfSync.js';
 import { pushStageToSap } from '../../../utils/sapStageSync.js';
+import { enumValidationError } from '../../../utils/dbErrors.js';
 
 const BASE_URL = process.env.BASE_URL;
 const TEST_MODE = process.env.TEST_MODE === 'true';
@@ -66,6 +67,15 @@ const generatePlaceholderPAN = (customerName) => {
 const isSapDuplicateError = (payload) => {
   const code = payload?.error?.code ?? payload?.code;
   return code === -2035 || code === '-2035';
+};
+
+// Ashva rejects a BP whose state code isn't in its state master with -5002
+// "[OCRD.State1] , 'Linked value XX does not exist'". Detect it so we can retry
+// with the OTH catch-all (and fail with a clean 422 rather than a raw 500).
+const isSapStateError = (payload) => {
+  const code = payload?.error?.code ?? payload?.code;
+  const msg = payload?.error?.message?.value || payload?.error?.message || '';
+  return (code === -5002 || code === '-5002') && /State/i.test(String(msg));
 };
 
 // SAP B1 InterestLevel uses integer codes. Verified against
@@ -174,7 +184,7 @@ const findOrCreateBusinessPartner = async ({ phone, name, email, address, pincod
     return { cardCode: lookup.data.value[0].CardCode, created: false };
   }
 
-  const stateCode = resolveStateCode(state);
+  let stateCode = resolveStateCode(state);
 
   const buildBpData = (taxId) => ({
     CardName: TEST_MODE ? `${TEST_TAG} ${name}` : name,
@@ -217,7 +227,8 @@ const findOrCreateBusinessPartner = async ({ phone, name, email, address, pincod
   });
 
   let lastError;
-  for (let attempt = 1; attempt <= 3; attempt++) {
+  let triedFallbackState = false;
+  for (let attempt = 1; attempt <= 4; attempt++) {
     const bpData = buildBpData(generatePlaceholderPAN(name));
     try {
       const created = await sapRequest({
@@ -233,8 +244,16 @@ const findOrCreateBusinessPartner = async ({ phone, name, email, address, pincod
     } catch (err) {
       lastError = err;
       const sapPayload = err.response?.data;
-      if (isSapDuplicateError(sapPayload) && attempt < 3) {
+      if (isSapDuplicateError(sapPayload) && attempt < 4) {
         console.warn(`[createLead] Ashva -2035 PAN collision on attempt ${attempt}, retrying with new PAN`);
+        continue;
+      }
+      // Unknown/invalid state code for Ashva — retry once with the OTH catch-all
+      // so the lead still gets created (CSR can correct the state in SAP later).
+      if (isSapStateError(sapPayload) && !triedFallbackState && stateCode !== 'OTH') {
+        console.warn(`[createLead] Ashva rejected state '${stateCode}' (-5002); retrying with 'OTH'`);
+        triedFallbackState = true;
+        stateCode = 'OTH';
         continue;
       }
       throw err; // not a retryable collision
@@ -265,38 +284,34 @@ export const createLead = async (req, res) => {
     return res.status(400).json({ success: false, message: 'leadName and phoneNumber are required' });
   }
 
-  try {
-    const { cardCode } = await findOrCreateBusinessPartner({
-      phone: phoneNumber, name: leadName, email, address, pincode, city, state,
+  // ── Validate inputs BEFORE creating any SAP BusinessPartner, so a bad
+  // request can't leave an orphan BP behind in Ashva. (These checks used to
+  // run AFTER findOrCreateBusinessPartner.)
+  // SAP InterestLevel is a numeric ENUM; the form sends a label like "warm".
+  const interestCode = INTEREST_LEVEL_CODE[interestLevel] ?? Number(interestLevel);
+  if (!Number.isInteger(interestCode)) {
+    return res.status(400).json({
+      success: false,
+      message: `Invalid interestLevel "${interestLevel}". Expected one of: ${Object.keys(INTEREST_LEVEL_CODE).join(', ')}`,
     });
+  }
+  const ownerId = Number.isInteger(Number(ourEmployee)) ? Number(ourEmployee) : null;
+  if (ownerId == null) {
+    return res.status(400).json({ success: false, message: 'ourEmployee is required (numeric EmployeeID)' });
+  }
+  // SAP rejects a SalesOpportunity whose Potential Amount is <= 0, so budget is
+  // effectively mandatory — fail fast with a clear 422 instead of a SAP -5002 500.
+  const budgetAmount = toNumericBudget(budget);
+  if (!budgetAmount || budgetAmount <= 0) {
+    return res.status(422).json({
+      success: false,
+      message: 'budget is required and must be greater than 0 (e.g. "<5L", "5-10L", "10-25L", "25L+")',
+    });
+  }
 
-    const startDate = new Date().toISOString();
-    const closing = expectedBy ? new Date(expectedBy).toISOString() : (() => {
-      const t = new Date(); t.setDate(t.getDate() + 1); t.setUTCHours(0, 0, 0, 0); return t.toISOString();
-    })();
-
-    // Translate frontend form values into the integer codes SAP requires.
-    // SAP InterestLevel: numeric ENUM (validated against
-    // chesa_api_gateway/src/apis/Sales/GetOpenLeads.js interestMapping).
-    // Budget: form sends a bucket like "<5L"; SAP expects rupees.
-    const interestCode =
-      INTEREST_LEVEL_CODE[interestLevel] ?? Number(interestLevel);
-    if (!Number.isInteger(interestCode)) {
-      return res.status(400).json({
-        success: false,
-        message: `Invalid interestLevel "${interestLevel}". Expected one of: ${Object.keys(INTEREST_LEVEL_CODE).join(', ')}`,
-      });
-    }
-    const budgetAmount = toNumericBudget(budget);
-
-    // Validate the picked employee is active in Ashva. SAP rejects creates
-    // with -5002 "Inactive employee" otherwise. Both DataOwnershipfield and
-    // SalesPerson must be set: DataOwnershipfield = EmployeeID,
-    // SalesPerson = SalesPersonCode.
-    const ownerId = Number.isInteger(Number(ourEmployee)) ? Number(ourEmployee) : null;
-    if (ownerId == null) {
-      return res.status(400).json({ success: false, message: 'ourEmployee is required (numeric EmployeeID)' });
-    }
+  try {
+    // Confirm the picked employee is active in Ashva (read-only SAP lookup, no
+    // BP created yet). DataOwnershipfield = EmployeeID, SalesPerson = SalesPersonCode.
     const { byId } = await getActiveSalesEmployees();
     const ownerRow = byId[ownerId];
     if (!ownerRow) {
@@ -311,14 +326,22 @@ export const createLead = async (req, res) => {
     const sourceCode = await resolveSourceCode(source);
     if (source && sourceCode == null) {
       // Don't block the create — log it loudly and store the raw value in
-      // Remarks so the CSR sees what the telecaller picked. SAP-side this
-      // opportunity will have no Source, which is a soft-data issue rather
-      // than a blocker.
+      // Remarks so the CSR sees what the telecaller picked.
       console.warn(
         `[createLead] No SAP Source matched "${source}". Continuing without Source. ` +
         `Configured sources: ${(sourceLookupCache?.all || []).map((r) => r.Description).join(' | ')}`,
       );
     }
+
+    // All inputs valid — now create/find the SAP BusinessPartner.
+    const { cardCode } = await findOrCreateBusinessPartner({
+      phone: phoneNumber, name: leadName, email, address, pincode, city, state,
+    });
+
+    const startDate = new Date().toISOString();
+    const closing = expectedBy ? new Date(expectedBy).toISOString() : (() => {
+      const t = new Date(); t.setDate(t.getDate() + 1); t.setUTCHours(0, 0, 0, 0); return t.toISOString();
+    })();
 
     const oppPayload = {
       CardCode: cardCode,
@@ -392,6 +415,16 @@ export const createLead = async (req, res) => {
       data: { opportunityDocEntry: oppDocEntry, cardCode },
     });
   } catch (err) {
+    // Unknown SAP state that even the OTH fallback couldn't satisfy → clean 422.
+    if (isSapStateError(err.response?.data)) {
+      return res.status(422).json({
+        success: false,
+        error: 'invalid_state',
+        message: `State "${state}" is not configured in SAP for Ashva. Please choose a different state.`,
+      });
+    }
+    // Bad ENUM value (e.g. purchaseType) hitting a MySQL ENUM column → 422.
+    if (enumValidationError(res, err)) return;
     console.error('createLead error:', err.response?.data || err.message);
     res.status(500).json({
       success: false,
