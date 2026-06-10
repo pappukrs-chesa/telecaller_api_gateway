@@ -49,13 +49,18 @@ export const logAttempt = async (req, res) => {
     );
     const nextNumber = (counts[0]?.n || 0) + 1;
     const type = attempt_type || 'call';
+    // Only call/retry_call rows carry a call-sequence number. Non-call rows
+    // (e.g. whatsapp_recovery) get 0 so they don't share/duplicate a call's
+    // attempt_number (which previously made the value ambiguous per lead).
+    const isCallType = type === 'call' || type === 'retry_call';
+    const attemptNumber = isCallType ? nextNumber : 0;
 
     await promiseQuery(
       req.db.telecaller,
       `INSERT INTO lead_attempts
          (opportunity_doc_entry, attempt_type, attempt_number, outcome, attempted_by, notes)
        VALUES (?, ?, ?, ?, ?, ?)`,
-      [oppId, type, nextNumber, outcome, req.user?.username || 'unknown', notes || null],
+      [oppId, type, attemptNumber, outcome, req.user?.username || 'unknown', notes || null],
     );
 
     const triggerRecovery = type === 'call' && outcome === 'no_response' && nextNumber >= 4;
@@ -63,7 +68,7 @@ export const logAttempt = async (req, res) => {
     res.status(201).json({
       success: true,
       message: 'Attempt logged',
-      data: { attemptNumber: nextNumber, triggerRecovery },
+      data: { attemptNumber: isCallType ? nextNumber : null, triggerRecovery },
     });
   } catch (err) {
     if (enumValidationError(res, err)) return;

@@ -58,7 +58,19 @@ export const sendRecoveryWhatsapp = async (req, res) => {
       data: { messageId, dryRun: !!dryRun },
     });
   } catch (err) {
-    console.error('sendRecoveryWhatsapp error:', err.response?.data || err.message);
+    // Surface the actual provider (Meta) error instead of a blanket 500 with a
+    // hidden payload. An upstream rejection (bad recipient, template) is a 502,
+    // not an internal error.
+    const providerErr = err.response?.data?.error;
+    console.error('sendRecoveryWhatsapp error:', providerErr || err.message);
+    if (providerErr || err.response) {
+      return res.status(502).json({
+        success: false,
+        code: 'WHATSAPP_SEND_FAILED',
+        message: `Recovery WhatsApp could not be sent: ${providerErr?.message || err.message}`,
+        providerError: providerErr || null,
+      });
+    }
     res.status(500).json({ success: false, message: err.message });
   }
 };

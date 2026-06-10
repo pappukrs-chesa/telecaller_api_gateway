@@ -25,7 +25,7 @@ const DB_CONFIGS = {
   },
 };
 
-const MAX_LOGIN_RETRIES = 2;
+const MAX_LOGIN_RETRIES = 3;
 const LOGIN_TIMEOUT_MS = 15000;
 
 const login = async (dbConfig) => {
@@ -53,8 +53,13 @@ const login = async (dbConfig) => {
         error.code === 'ETIMEDOUT' ||
         error.code === 'ECONNABORTED' ||
         error.code === 'ECONNRESET';
-      if (isTimeout && attempt < MAX_LOGIN_RETRIES) {
-        await new Promise((r) => setTimeout(r, 1000));
+      // Ashva's SLD intermittently rejects the first login with 401 / -306
+      // "Fail to NONE-SSO login from SLD"; a short backoff + retry clears it.
+      const sapCode = error.response?.data?.error?.code;
+      const isSldFlake =
+        error.response?.status === 401 || sapCode === -306 || sapCode === '-306';
+      if ((isTimeout || isSldFlake) && attempt < MAX_LOGIN_RETRIES) {
+        await new Promise((r) => setTimeout(r, isTimeout ? 1000 : 600));
         continue;
       }
       const msg = error.response

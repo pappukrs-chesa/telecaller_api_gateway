@@ -24,7 +24,7 @@ async function getManagerUsernames(db) {
   return rows.map(r => r.username);
 }
 
-const DISCOUNT_THRESHOLD = parseFloat(process.env.DISCOUNT_THRESHOLD_PCT || '15');
+const DISCOUNT_THRESHOLD = parseFloat(process.env.DISCOUNT_LIMIT_PCT || process.env.DISCOUNT_THRESHOLD_PCT || '15');
 
 // ── GET /config/discount-limit ──────────────────────────────────────
 export const getDiscountLimit = (req, res) => {
@@ -101,16 +101,19 @@ export const requestApproval = async (req, res) => {
       });
     }
 
-    // Check for existing pending
+    // Block a duplicate request when one is already pending OR already approved
+    // for this quotation (a rejected one may be re-requested after revision).
     const [existing] = await promiseQuery(
       req.db.telecaller,
-      'SELECT id FROM discount_approvals WHERE quotation_id = ? AND status = ?',
-      [qId, 'pending'],
+      "SELECT id, status FROM discount_approvals WHERE quotation_id = ? AND status IN ('pending','approved') ORDER BY requested_at DESC LIMIT 1",
+      [qId],
     );
     if (existing) {
       return res.status(409).json({
         success: false,
-        message: 'Approval already pending for this quotation',
+        message: existing.status === 'approved'
+          ? 'This quotation already has an approved discount'
+          : 'Approval already pending for this quotation',
       });
     }
 

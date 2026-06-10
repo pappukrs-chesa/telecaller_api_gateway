@@ -259,6 +259,17 @@ const findOrCreateBusinessPartner = async ({ phone, name, email, address, pincod
       throw err; // not a retryable collision
     }
   }
+  // If creation kept failing with -2035 "already exists", a BP for this phone
+  // likely already exists (duplicate phone) — re-lookup by Cellular and reuse
+  // it rather than surfacing a raw SAP 500.
+  if (isSapDuplicateError(lastError?.response?.data)) {
+    try {
+      const relookup = await sapRequest({ dbType: TELECALLER_SAP_DB, method: 'get', url: lookupUrl });
+      if (relookup.data?.value?.length) {
+        return { cardCode: relookup.data.value[0].CardCode, created: false };
+      }
+    } catch { /* fall through to throw */ }
+  }
   throw lastError || new Error('BP creation exhausted retries');
 };
 
@@ -507,8 +518,12 @@ export const updateTimeline = async (req, res) => {
 
   const role = req.user?.role;
 
-  // Salespeople can only escalate (move to higher urgency), never downgrade.
-  if (role === 'salesperson') {
+  // Sales roles (sale_staff / coordinator / sale_head — the live sales system's
+  // roles, see D:\sales-final) may only escalate urgency, never downgrade.
+  // Only the telecaller side (telecaller/manager/admin) may lengthen a
+  // timeline (SOP §3).
+  const SALES_ROLES = ['sale_staff', 'coordinator', 'sale_head'];
+  if (SALES_ROLES.includes(role)) {
     try {
       const rows = await promiseQuery(
         req.db.telecaller,

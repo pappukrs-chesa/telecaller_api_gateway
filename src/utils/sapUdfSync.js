@@ -20,6 +20,8 @@ const UDF_MAP = {
   budget_range:         'U_BudgetRange',
   funding_method:       'U_FundingMethod',
   purchase_type:        'U_PurchaseType',
+  purchase_type_class:  'U_PurchaseTypeClass',
+  timeline:             'U_Timeline',
   equipment_interest:   'U_EquipmentInterest',
   competitor_evaluated: 'U_CompetitorEval',
   source:               'U_LeadSource',

@@ -12,21 +12,16 @@
 // After ingest, lead sits at stage='new' and appears in the telecaller's
 // pipeline queue for the first call attempt.
 
-import mysql from 'mysql2';
+import { databases } from '../../middleware/mysqlMiddleware.js';
 import { sapRequest } from '../../utils/SapLogin.js';
 import { getBpBatch } from '../../utils/sapBpCache.js';
 import { TELECALLER_SAP_DB } from '../../config/apiConfigSetup.js';
 
 const BASE_URL = process.env.BASE_URL;
 
-const pool = mysql.createPool({
-  host:             process.env.DB_HOST     || 'localhost',
-  user:             process.env.DB_USER     || 'root',
-  password:         process.env.DB_PASS     || '',
-  database:         process.env.DB_NAME_TELECALLER || 'telecaller_crm',
-  waitForConnections: true,
-  connectionLimit:  2,
-});
+// Shared, correctly-configured pool (the previous own-pool used DB_PASS/localhost
+// and failed to connect at runtime, silently disabling the daily SAP ingest).
+const pool = databases.telecaller;
 
 const query = (sql, params = []) =>
   new Promise((resolve, reject) => {

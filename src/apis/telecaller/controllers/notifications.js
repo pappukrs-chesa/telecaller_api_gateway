@@ -74,11 +74,14 @@ export const markRead = async (req, res) => {
   }
 
   try {
-    await promiseQuery(
+    const result = await promiseQuery(
       req.db.telecaller,
       'UPDATE notifications SET is_read = TRUE WHERE id = ? AND recipient = ?',
       [nId, req.user?.username],
     );
+    if (!result.affectedRows) {
+      return res.status(404).json({ success: false, message: 'Notification not found' });
+    }
     res.json({ success: true, message: 'Marked as read' });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });

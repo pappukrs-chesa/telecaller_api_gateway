@@ -2,16 +2,11 @@
 // Runs as a delayed job 1h after each task's due_at.
 // If the task is still pending at that point, marks it overdue.
 
-import mysql from 'mysql2';
+import { databases } from '../../middleware/mysqlMiddleware.js';
 
-const pool = mysql.createPool({
-  host: process.env.DB_HOST || 'localhost',
-  user: process.env.DB_USER || 'root',
-  password: process.env.DB_PASS || '',
-  database: process.env.DB_NAME_TELECALLER || 'telecaller_crm',
-  waitForConnections: true,
-  connectionLimit: 2,
-});
+// Shared, correctly-configured pool (the previous own-pool used DB_PASS/localhost
+// and failed to connect at runtime, silently disabling this cron).
+const pool = databases.telecaller;
 
 const query = (sql, params = []) =>
   new Promise((resolve, reject) => {

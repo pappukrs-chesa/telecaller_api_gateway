@@ -37,6 +37,7 @@ import {
   approveDiscount, rejectDiscount, getPendingApprovals,
 } from '../controllers/discountApproval.js';
 import { closeLead, getClosureRecord } from '../controllers/closure.js';
+import { handoverToSales, getSalesPipeline } from '../controllers/handover.js';
 import { getDashboardAnalytics } from '../controllers/analytics.js';
 import { getNotifications, getUnreadCount, markRead, markAllRead } from '../controllers/notifications.js';
 
@@ -58,7 +59,7 @@ router.post('/leads', checkSession(TELECALLER_SAP_DB), createLead);
 router.get('/leads/:id', getLeadDetail);
 router.put('/leads/:id/verify-phone', verifyPhone);
 router.put('/leads/:id/timeline', updateTimeline);
-router.post('/leads/:id/hand-back', phoneVerifiedGate, crmLockedGate, requireRole('salesperson', 'manager', 'admin'), handBackLead);
+router.post('/leads/:id/hand-back', phoneVerifiedGate, crmLockedGate, requireRole('sale_staff', 'coordinator', 'sale_head', 'manager', 'admin'), handBackLead);
 
 // Attempts + qualification — phoneVerifiedGate on attempts ensures
 // unverified leads cannot be called. Qualification endpoints are
@@ -91,14 +92,14 @@ router.get('/meetings/:meetingId/sla', getMeetingSlaStatus);
 router.put('/meetings/:meetingId/confirm-timeline', confirmDecisionTimeline);
 
 // Quotations (Phase 4) — sales track creates + manages quotes
-router.post('/quotations', requireRole('salesperson', 'manager', 'admin'), createQuotation);
+router.post('/quotations', requireRole('sale_staff', 'coordinator', 'sale_head', 'manager', 'admin'), createQuotation);
 router.get('/quotations/:id', getQuotation);
-router.put('/quotations/:id', requireRole('salesperson', 'manager', 'admin'), updateQuotation);
+router.put('/quotations/:id', requireRole('sale_staff', 'coordinator', 'sale_head', 'manager', 'admin'), updateQuotation);
 router.get('/quotations/:id/versions', getQuotationVersions);
-router.post('/quotations/:id/sync-sap', checkSession(TELECALLER_SAP_DB), requireRole('salesperson', 'manager', 'admin'), syncQuotationToSap);
+router.post('/quotations/:id/sync-sap', checkSession(TELECALLER_SAP_DB), requireRole('sale_staff', 'coordinator', 'sale_head', 'manager', 'admin'), syncQuotationToSap);
 router.get('/quotations/:id/preview-pdf', previewQuotationPdf);
-router.post('/quotations/:id/send-whatsapp', requireRole('salesperson', 'manager', 'admin'), sendQuotationWhatsapp);
-router.post('/quotations/:id/retry-send', requireRole('salesperson', 'manager', 'admin'), retryQuotationSend);
+router.post('/quotations/:id/send-whatsapp', requireRole('sale_staff', 'coordinator', 'sale_head', 'manager', 'admin'), sendQuotationWhatsapp);
+router.post('/quotations/:id/retry-send', requireRole('sale_staff', 'coordinator', 'sale_head', 'manager', 'admin'), retryQuotationSend);
 router.get('/leads/:id/quotations', getLeadQuotations);
 
 // Follow-ups (Phase 5)
@@ -109,7 +110,7 @@ router.put('/follow-ups/:id/complete', completeFollowUp);
 // Discount approvals (Phase 6)
 router.get('/config/discount-limit', getDiscountLimit);
 router.get('/quotations/:id/approval-status', getApprovalStatus);
-router.post('/quotations/:id/request-approval', requireRole('salesperson', 'manager', 'admin'), requestApproval);
+router.post('/quotations/:id/request-approval', requireRole('sale_staff', 'coordinator', 'sale_head', 'manager', 'admin'), requestApproval);
 router.put('/approvals/:id/approve', requireRole('manager', 'admin'), approveDiscount);
 router.put('/approvals/:id/reject', requireRole('manager', 'admin'), rejectDiscount);
 router.get('/approvals/pending', requireRole('manager', 'admin'), getPendingApprovals);
@@ -119,11 +120,22 @@ router.get('/approvals/pending', requireRole('manager', 'admin'), getPendingAppr
 router.put('/leads/:id/close',
   phoneVerifiedGate,
   qualificationGate,
-  requireRole('salesperson', 'manager', 'admin'),
+  requireRole('sale_staff', 'coordinator', 'sale_head', 'manager', 'admin'),
   upload.fields([{ name: 'signedQuote', maxCount: 1 }, { name: 'advancePaymentProof', maxCount: 1 }]),
   closeLead,
 );
 router.get('/leads/:id/closure', getClosureRecord);
+
+// Sales handover (Phase 6) — telecaller/manager/admin hands a qualified lead to
+// a salesperson; assigns the SAP opportunity to that SalesPersonCode so it
+// lands in the live sales pipeline. GET /sales/pipeline lists handed-over leads.
+router.post('/leads/:id/handover',
+  phoneVerifiedGate,
+  qualificationGate,
+  requireRole('telecaller', 'manager', 'admin'),
+  handoverToSales,
+);
+router.get('/sales/pipeline', requireRole('sale_staff', 'coordinator', 'sale_head', 'manager', 'admin'), getSalesPipeline);
 
 // Recovery + drip — drip entry requires full qualification.
 // SOP §2: bucket movement blocked without qualification.

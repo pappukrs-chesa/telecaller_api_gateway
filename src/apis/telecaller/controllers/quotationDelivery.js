@@ -71,18 +71,30 @@ const _doSend = async (req, res, qId, phone, customerName) => {
   const { publicUrl, fileName } = await generateQuotationPdf(quotation, lineItems);
   const fullPdfUrl = `${SERVER_URL}${publicUrl}`;
 
-  // 2. Send via WhatsApp
-  const { messageId, dryRun } = await sendWhatsAppDocument({
-    to: phone,
-    templateName: TEMPLATE_NAME,
-    documentUrl: fullPdfUrl,
-    fileName,
-    variables: [
-      customerName || quotation.customer_name || 'Customer',
-      quotation.quote_number,
-      `Rs ${inr(quotation.grand_total)}`,
-    ],
-  });
+  // 2. Send via WhatsApp. If the send throws, mark the quotation 'failed' so
+  // retry-send (and the UI retry button) become reachable — a synchronous
+  // failure used to leave it stuck in 'draft', so retry-send 409'd forever.
+  let messageId, dryRun;
+  try {
+    ({ messageId, dryRun } = await sendWhatsAppDocument({
+      to: phone,
+      templateName: TEMPLATE_NAME,
+      documentUrl: fullPdfUrl,
+      fileName,
+      variables: [
+        customerName || quotation.customer_name || 'Customer',
+        quotation.quote_number,
+        `Rs ${inr(quotation.grand_total)}`,
+      ],
+    }));
+  } catch (sendErr) {
+    await promiseQuery(
+      req.db.telecaller,
+      `UPDATE quotations SET status = 'failed' WHERE id = ?`,
+      [qId],
+    ).catch(() => {});
+    throw sendErr;
+  }
 
   // 3. Update quotation status
   await promiseQuery(
@@ -138,7 +150,7 @@ export const sendQuotationWhatsapp = async (req, res) => {
     }
 
     // Discount approval gate — block send if discount > threshold without approval
-    const DISCOUNT_THRESHOLD = parseFloat(process.env.DISCOUNT_THRESHOLD_PCT || '15');
+    const DISCOUNT_THRESHOLD = parseFloat(process.env.DISCOUNT_LIMIT_PCT || process.env.DISCOUNT_THRESHOLD_PCT || '15');
     const discountPct = parseFloat(quotation.discount_pct) || 0;
     if (discountPct > DISCOUNT_THRESHOLD) {
       const [approval] = await promiseQuery(

@@ -91,15 +91,19 @@ export const scheduleZoomMeeting = async (req, res) => {
       nextStage = 'six_month_funnel';
     }
 
-    await promiseQuery(
+    const stageUpd = await promiseQuery(
       req.db.telecaller,
       `UPDATE lead_extensions SET stage = ?
        WHERE opportunity_doc_entry = ? AND stage IN ('new','rapid_qualified','full_qualified','zoom_meeting_done')`,
       [nextStage, oppId],
     );
-
-    // Push stage transition to SAP (non-blocking)
-    pushStageToSap(oppId, nextStage);
+    // Only report/sync the transition if the guarded UPDATE actually moved the
+    // row — otherwise (lead already past the zoom stage) we'd tell the client
+    // and SAP about a transition that did not happen (SAP/DB divergence).
+    const stageChanged = stageUpd.affectedRows > 0;
+    if (stageChanged) {
+      pushStageToSap(oppId, nextStage);
+    }
 
     // Send meeting notification emails (non-blocking)
     const [leadRow] = await promiseQuery(
@@ -134,8 +138,10 @@ export const scheduleZoomMeeting = async (req, res) => {
 
     res.status(201).json({
       success: true,
-      message: `Zoom meeting logged — stage set to ${nextStage}`,
-      data: { meetingId: result.insertId, paymentProofUrl: proofUrl, stage: nextStage },
+      message: stageChanged
+        ? `Zoom meeting logged — stage set to ${nextStage}`
+        : 'Zoom meeting logged — stage unchanged (lead already past the zoom stage)',
+      data: { meetingId: result.insertId, paymentProofUrl: proofUrl, stage: stageChanged ? nextStage : null, stageChanged },
     });
   } catch (err) {
     console.error('scheduleZoomMeeting error:', err.message);
@@ -232,14 +238,17 @@ export const getMeetingSlaStatus = async (req, res) => {
           url: m.meeting_summary_url,
           uploadedAt: m.meeting_summary_uploaded_at,
           deadline: summaryDeadline,
-          breached: !!m.sla_summary_breached,
+          // Computed live (deadline passed, nothing uploaded), falling back to
+          // the flag set by the 2-min SLA job — so 'breached' is accurate now,
+          // not only after the next job run.
+          breached: (!m.meeting_summary_url && now > summaryDeadline) || !!m.sla_summary_breached,
           remainingMs: Math.max(0, summaryDeadline - now),
         },
         quotation: {
           created: !!m.quotation_id,
           quotationId: m.quotation_id,
           deadline: quoteDeadline,
-          breached: !!m.sla_quote_breached,
+          breached: (!m.quotation_id && now > quoteDeadline) || !!m.sla_quote_breached,
           remainingMs: Math.max(0, quoteDeadline - now),
         },
         decisionTimelineConfirmed: !!m.decision_timeline_confirmed,
