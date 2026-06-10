@@ -10,6 +10,7 @@ import { PROOFS_PUBLIC_PREFIX } from '../../../config/upload.js';
 import { pushStageToSap } from '../../../utils/sapStageSync.js';
 import { sendMeetingEmail } from '../../../utils/meetingEmail.js';
 import { getBpFromSap } from '../../../utils/sapBpCache.js';
+import { createZoomMeeting } from '../../../utils/zoomClient.js';
 
 const promiseQuery = (pool, sql, params = []) =>
   new Promise((resolve, reject) => {
@@ -27,7 +28,7 @@ export const scheduleZoomMeeting = async (req, res) => {
   const {
     meeting_at, layout_shared, design_fee_discussed,
     design_fee_paid, design_fee_declined, notes,
-    extra_emails,
+    extra_emails, duration_minutes,
   } = req.body || {};
 
   if (!meeting_at) {
@@ -60,13 +61,28 @@ export const scheduleZoomMeeting = async (req, res) => {
   }
 
   try {
+    // Create a real Zoom meeting and capture its join link (non-blocking — if
+    // Zoom is unavailable/unconfigured the booking still succeeds, just without
+    // a generated link).
+    let zoom = null;
+    try {
+      zoom = await createZoomMeeting({
+        topic: `Chesa Dental — Zoom Consultation (Lead #${oppId})`,
+        startTime: meeting_at,
+        durationMinutes: duration_minutes,
+      });
+    } catch (zErr) {
+      console.warn('[zoom] meeting create failed (non-blocking):', zErr.response?.data?.message || zErr.message);
+    }
+
     const result = await promiseQuery(
       req.db.telecaller,
       `INSERT INTO meeting_records
          (opportunity_doc_entry, meeting_type, meeting_at,
           layout_shared, design_fee_discussed, design_fee_paid, design_fee_declined,
-          payment_proof_url, scheduled_by, notes)
-       VALUES (?, 'zoom', ?, ?, ?, ?, ?, ?, ?, ?)`,
+          payment_proof_url, scheduled_by, notes,
+          zoom_meeting_id, zoom_join_url, zoom_start_url, zoom_passcode, duration_minutes)
+       VALUES (?, 'zoom', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         oppId,
         new Date(meeting_at),
@@ -77,6 +93,11 @@ export const scheduleZoomMeeting = async (req, res) => {
         proofUrl,
         req.user?.username || 'unknown',
         notes || null,
+        zoom?.id || null,
+        zoom?.joinUrl || null,
+        zoom?.startUrl || null,
+        zoom?.passcode || null,
+        Number(duration_minutes) || null,
       ],
     );
 
@@ -133,6 +154,7 @@ export const scheduleZoomMeeting = async (req, res) => {
         budgetRange: leadRow.budget_range,
         notes: notes || null,
         stage: nextStage,
+        zoomJoinUrl: zoom?.joinUrl,
       }).catch(() => {});
     }
 
@@ -141,7 +163,16 @@ export const scheduleZoomMeeting = async (req, res) => {
       message: stageChanged
         ? `Zoom meeting logged — stage set to ${nextStage}`
         : 'Zoom meeting logged — stage unchanged (lead already past the zoom stage)',
-      data: { meetingId: result.insertId, paymentProofUrl: proofUrl, stage: stageChanged ? nextStage : null, stageChanged },
+      data: {
+        meetingId: result.insertId,
+        paymentProofUrl: proofUrl,
+        stage: stageChanged ? nextStage : null,
+        stageChanged,
+        zoomCreated: Boolean(zoom),
+        zoomJoinUrl: zoom?.joinUrl || null,
+        zoomStartUrl: zoom?.startUrl || null, // host-only (do not show to customer)
+        zoomPasscode: zoom?.passcode || null,
+      },
     });
   } catch (err) {
     console.error('scheduleZoomMeeting error:', err.message);

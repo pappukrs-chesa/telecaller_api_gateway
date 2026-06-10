@@ -27,20 +27,31 @@ const generateQuoteNumber = async (db) => {
   const mm = String(now.getMonth() + 1).padStart(2, '0');
   const prefix = `DE-${yyyy}-${mm}`;
 
+  // Highest sequence already persisted for this month (suffix after the last
+  // '-'). Used to self-heal a Redis counter that lags the DB (e.g. a fresh or
+  // flushed Redis on a server whose DB already has quotes for the month).
+  const maxRow = await promiseQuery(
+    db,
+    `SELECT MAX(CAST(SUBSTRING_INDEX(quote_number, '-', -1) AS UNSIGNED)) AS maxseq
+       FROM quotations WHERE quote_number LIKE ?`,
+    [`${prefix}-%`],
+  );
+  const dbMax = Number(maxRow[0]?.maxseq) || 0;
+
   let seq;
   if (isRedisReady() && redis) {
     const key = `quote_counter:${yyyy}:${mm}`;
     seq = await redis.incr(key);
     // Auto-expire after 60 days so stale counters don't linger
     if (seq === 1) await redis.expire(key, 60 * 24 * 60 * 60);
+    // Self-heal: never emit a sequence at/under the DB max (which would collide
+    // on the unique quote_number index) — fast-forward Redis past it.
+    if (seq <= dbMax) {
+      seq = dbMax + 1;
+      await redis.set(key, seq, 'EX', 60 * 24 * 60 * 60);
+    }
   } else {
-    // Fallback: count existing quotes this month + 1
-    const rows = await promiseQuery(
-      db,
-      'SELECT COUNT(DISTINCT quote_number) AS cnt FROM quotations WHERE quote_number LIKE ?',
-      [`${prefix}-%`],
-    );
-    seq = (rows[0]?.cnt || 0) + 1;
+    seq = dbMax + 1;
   }
 
   return `${prefix}-${String(seq).padStart(4, '0')}`;

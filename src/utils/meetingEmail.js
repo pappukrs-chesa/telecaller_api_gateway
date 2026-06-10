@@ -33,6 +33,7 @@ function buildMeetingEmailHtml({
   location,      // physical only
   notes,
   stage,
+  zoomJoinUrl,   // zoom only — the customer-safe join link
 }) {
   const typeLabel   = meetingType === 'zoom' ? 'Zoom Meeting' : 'Physical Meeting';
   const typeColor   = meetingType === 'zoom' ? '#6366f1' : '#16a34a';
@@ -86,6 +87,16 @@ function buildMeetingEmailHtml({
       <table style="width:100%;border-collapse:collapse;border:1px solid #e5e7eb;border-radius:6px;overflow:hidden;font-size:14px;">
         ${rowsHtml}
       </table>
+      ${meetingType === 'zoom' && zoomJoinUrl ? `
+      <div style="text-align:center;margin:24px 0 4px;">
+        <a href="${zoomJoinUrl}" style="display:inline-block;background:${typeColor};color:#ffffff;
+           text-decoration:none;padding:13px 32px;border-radius:6px;font-size:15px;font-weight:600;">
+          ▶ Join Zoom Meeting
+        </a>
+        <p style="margin:10px 0 0;font-size:12px;color:#6b7280;word-break:break-all;">
+          Or open: <a href="${zoomJoinUrl}" style="color:${typeColor};">${zoomJoinUrl}</a>
+        </p>
+      </div>` : ''}
 
       <p style="margin:20px 0 0;font-size:13px;color:#6b7280;">
         For any questions, contact us at
@@ -128,7 +139,7 @@ export async function sendMeetingEmail({
   customerName, customerEmail,
   telecallerName, telecallerEmail,
   extraEmails = [],
-  equipment, budgetRange, location, notes, stage,
+  equipment, budgetRange, location, notes, stage, zoomJoinUrl,
 }) {
   if (!process.env.VARSHA_USER_EMAIL || !process.env.VARSHA_USER_PASS) {
     console.warn('[meeting-email] VARSHA_USER_EMAIL/PASS not configured — skipping email');
@@ -148,7 +159,7 @@ export async function sendMeetingEmail({
 
   const html = buildMeetingEmailHtml({
     meetingType, meetingAt, customerName, telecallerName,
-    equipment, budgetRange, location, notes, stage,
+    equipment, budgetRange, location, notes, stage, zoomJoinUrl,
   });
 
   try {
