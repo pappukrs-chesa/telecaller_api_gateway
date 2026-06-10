@@ -7,7 +7,9 @@
 
 import Redis from 'ioredis';
 
-const REDIS_URL = process.env.REDIS_URL || 'redis://127.0.0.1:6379';
+const REDIS_HOST = process.env.REDIS_HOST || '127.0.0.1';
+const REDIS_PORT = parseInt(process.env.REDIS_PORT || '6379', 10);
+const REDIS_PASSWORD = process.env.REDIS_PASSWORD || undefined;
 
 let redis = null;
 let isReady = false;
@@ -21,13 +23,17 @@ const readyPromise = new Promise((resolve) => {
 });
 
 function createClient() {
-  const client = new Redis(REDIS_URL, {
-    maxRetriesPerRequest: null,   // BullMQ requirement
+  const client = new Redis({
+    host: REDIS_HOST,
+    port: REDIS_PORT,
+    password: REDIS_PASSWORD,
+    maxRetriesPerRequest: null,
     enableReadyCheck: true,
+
     retryStrategy(times) {
       if (times > 3) {
         console.warn('[Redis] Connection failed after 3 retries — running without Redis');
-        return null;  // Stop retrying
+        return null;
       }
       return Math.min(times * 500, 3000);
     },
@@ -108,9 +114,9 @@ export default redis;
  */
 export const getRedisConfig = () => ({
   connection: {
-    host: new URL(REDIS_URL).hostname || '127.0.0.1',
-    port: parseInt(new URL(REDIS_URL).port || '6379', 10),
-    password: new URL(REDIS_URL).password || undefined,
+    host: REDIS_HOST,
+    port: REDIS_PORT,
+    password: REDIS_PASSWORD,
     maxRetriesPerRequest: null,
     lazyConnect: true,
   },
