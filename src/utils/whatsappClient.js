@@ -11,8 +11,21 @@ import axios from 'axios';
 const WHATSAPP_URL = process.env.WHATSAPP_URL;
 const ACCESS_TOKEN = process.env.WHATSAPP_ACCESS_TOKEN;
 const DRY_RUN = process.env.WHATSAPP_DRY_RUN === 'true';
+const DEFAULT_CC = process.env.WHATSAPP_DEFAULT_COUNTRY_CODE || '91'; // India
+
+// WhatsApp Cloud API needs E.164 digits (no '+'). A bare local number (e.g. a
+// 10-digit Indian mobile) is rejected with "(#100) ... phone number is
+// malformed", so prefix the country code when it's missing.
+const normalizeNumber = (to) => {
+  const d = String(to || '').replace(/\D/g, '');
+  if (!d) return d;
+  if (d.length === 10) return `${DEFAULT_CC}${d}`;                               // 9108337755 → 919108337755
+  if (d.length === 11 && d.startsWith('0')) return `${DEFAULT_CC}${d.slice(1)}`; // 09108337755 → 919108337755
+  return d;                                                                       // already has a country code
+};
 
 export const sendWhatsAppTemplate = async ({ to, templateName, languageCode = 'en', variables = [] }) => {
+  to = normalizeNumber(to);
   if (DRY_RUN || !WHATSAPP_URL || !ACCESS_TOKEN) {
     console.log(`[whatsapp:dry-run] template=${templateName} to=${to} vars=${JSON.stringify(variables)}`);
     return { dryRun: true, messageId: `dry_${Date.now()}` };
@@ -64,6 +77,7 @@ export const sendWhatsAppDocument = async ({
   to, templateName, languageCode = 'en',
   documentUrl, fileName, variables = [],
 }) => {
+  to = normalizeNumber(to);
   if (DRY_RUN || !WHATSAPP_URL || !ACCESS_TOKEN) {
     console.log(`[whatsapp:dry-run] doc-template=${templateName} to=${to} file=${fileName}`);
     return { dryRun: true, messageId: `dry_${Date.now()}` };
