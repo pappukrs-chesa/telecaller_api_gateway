@@ -23,6 +23,14 @@ export const sendRecoveryWhatsapp = async (req, res) => {
   if (!phone) {
     return res.status(422).json({ success: false, message: 'phone is required' });
   }
+  // Guard against placeholder/empty numbers (e.g. "—") that would reach Meta as
+  // an empty `to` ("The parameter to is required").
+  if (String(phone).replace(/\D/g, '').length < 10) {
+    return res.status(422).json({
+      success: false,
+      message: 'This lead has no valid phone number — add a mobile number before sending WhatsApp',
+    });
+  }
 
   try {
     const { messageId, dryRun } = await sendWhatsAppTemplate({

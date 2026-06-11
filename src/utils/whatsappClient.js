@@ -26,6 +26,11 @@ const normalizeNumber = (to) => {
 
 export const sendWhatsAppTemplate = async ({ to, templateName, languageCode = 'en', variables = [] }) => {
   to = normalizeNumber(to);
+  if (!to || to.length < 10) {
+    const err = new Error('Recipient phone number is missing or invalid');
+    err.code = 'INVALID_RECIPIENT';
+    throw err;
+  }
   if (DRY_RUN || !WHATSAPP_URL || !ACCESS_TOKEN) {
     console.log(`[whatsapp:dry-run] template=${templateName} to=${to} vars=${JSON.stringify(variables)}`);
     return { dryRun: true, messageId: `dry_${Date.now()}` };
@@ -78,6 +83,11 @@ export const sendWhatsAppDocument = async ({
   documentUrl, fileName, variables = [],
 }) => {
   to = normalizeNumber(to);
+  if (!to || to.length < 10) {
+    const err = new Error('Recipient phone number is missing or invalid');
+    err.code = 'INVALID_RECIPIENT';
+    throw err;
+  }
   if (DRY_RUN || !WHATSAPP_URL || !ACCESS_TOKEN) {
     console.log(`[whatsapp:dry-run] doc-template=${templateName} to=${to} file=${fileName}`);
     return { dryRun: true, messageId: `dry_${Date.now()}` };
