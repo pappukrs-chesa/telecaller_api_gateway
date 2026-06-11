@@ -66,8 +66,17 @@ export async function getBpFromSap(cardCode) {
  */
 export async function getBpBatch(cardCodes) {
   const unique = [...new Set(cardCodes.filter(Boolean))];
-  const results = await Promise.all(unique.map(cc => getBpFromSap(cc)));
   const map = new Map();
-  unique.forEach((cc, i) => map.set(cc, results[i]));
+
+  // Throttle: firing every card code at SAP at once (a queue can have 50+)
+  // overwhelms the Service Layer and makes ALL of them time out. Resolve in
+  // small chunks so a large queue stays responsive and SAP isn't hammered.
+  // Cached hits resolve instantly, so warm pages are unaffected.
+  const CONCURRENCY = 4;
+  for (let i = 0; i < unique.length; i += CONCURRENCY) {
+    const chunk = unique.slice(i, i + CONCURRENCY);
+    const results = await Promise.all(chunk.map(cc => getBpFromSap(cc)));
+    chunk.forEach((cc, j) => map.set(cc, results[j]));
+  }
   return map;
 }

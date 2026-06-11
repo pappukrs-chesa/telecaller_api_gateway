@@ -396,12 +396,17 @@ export const createLead = async (req, res) => {
       throw new Error('SAP did not return a DocEntry for the new opportunity');
     }
 
+    // Persist the captured contact / location / interest locally too — not just
+    // in SAP. This is what the dashboard reads first, so the lead-detail view
+    // shows real data instantly even when the live SAP BP fetch is slow/down.
     const insertSql = `
       INSERT INTO lead_extensions
         (opportunity_doc_entry, customer_card_code, customer_name,
          purchase_type, equipment_interest, source,
+         phone, whatsapp_number, email, city, state, pincode, address,
+         product1_id, product2_id,
          assigned_to, stage, first_call_route)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending')
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')
     `;
     await promiseQuery(req.db.telecaller, insertSql, [
       oppDocEntry,
@@ -410,6 +415,15 @@ export const createLead = async (req, res) => {
       purchaseType || null,
       equipmentInterest || null,
       source || null,
+      phoneNumber || null,
+      whatsappNumber || null,
+      email || null,
+      city || null,
+      state || null,
+      pincode || null,
+      address || null,
+      product1Id || null,
+      product2Id || null,
       req.user?.username || ourEmployee || 'unknown',
       'new',
     ]);

@@ -31,9 +31,13 @@ export const getLeadDetail = async (req, res) => {
       return res.status(404).json({ success: false, message: 'Lead not found' });
     }
 
-    // Fetch SAP BP data in parallel with MySQL queries — non-blocking enrichment
+    // Only reach out to SAP when MySQL is missing the contact basics. New leads
+    // persist phone/city locally (see createLead), so the common path skips the
+    // slow live BP fetch entirely and the page loads instantly. Legacy leads
+    // with no local contact still get best-effort SAP enrichment.
+    const needsSapEnrichment = !(extension.phone && extension.city);
     const [sapBp, [attempts, drip, meetings, whatsapp, quotations]] = await Promise.all([
-      getBpFromSap(extension.customer_card_code),
+      needsSapEnrichment ? getBpFromSap(extension.customer_card_code) : Promise.resolve(null),
       Promise.all([
       promiseQuery(
         req.db.telecaller,
@@ -74,12 +78,14 @@ export const getLeadDetail = async (req, res) => {
       data: {
         extension: {
           ...extension,
-          // SAP BP enrichment — falls back to MySQL values if SAP unavailable
-          customer_name: sapBp?.cardName || extension.customer_name,
-          phone:         sapBp?.phone  || null,
-          phone2:        sapBp?.phone2 || null,
-          email:         sapBp?.email  || null,
-          city:          sapBp?.city   || extension.city,
+          // MySQL-first: show what the telecaller captured at intake; only fall
+          // back to live SAP BP values when the local column is empty (legacy
+          // leads created before contact persistence).
+          customer_name: extension.customer_name || sapBp?.cardName || null,
+          phone:         extension.phone           || sapBp?.phone  || null,
+          phone2:        extension.whatsapp_number  || sapBp?.phone2 || null,
+          email:         extension.email            || sapBp?.email  || null,
+          city:          extension.city             || sapBp?.city   || null,
         },
         attempts,
         drip: drip[0] || null,
