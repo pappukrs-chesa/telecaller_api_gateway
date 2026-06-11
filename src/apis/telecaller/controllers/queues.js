@@ -86,7 +86,7 @@ export const getNoResponseQueue = async (req, res) => {
          AND le.assigned_to = ?
          AND le.stage NOT IN ('won','lost','dormant','archived')
        GROUP BY le.opportunity_doc_entry
-       HAVING attempts < 4 AND MAX(la.outcome) = 'no_response'
+       HAVING attempts >= 4 AND SUM(la.outcome = 'no_response') = COUNT(*)
        ORDER BY last_attempt DESC`,
       [req.user?.username || ''],
     );
@@ -106,13 +106,29 @@ export const getDripQueue = async (req, res) => {
          d.current_message_index AS messages_sent,
          d.next_message_at,
          d.last_message_sent_at  AS last_engagement,
-         le.equipment_interest   AS equipment
+         le.equipment_interest   AS equipment,
+         le.customer_name        AS customer_name,
+         le.customer_card_code
        FROM drip_sequence_state d
        JOIN lead_extensions le ON le.opportunity_doc_entry = d.opportunity_doc_entry
        WHERE d.status = 'active'
        ORDER BY d.next_message_at ASC`,
     );
-    res.json({ success: true, data: rows });
+
+    // SAP BP enrichment — surface real customer name + phone for lead identity
+    const cardCodes = rows.map(r => r.customer_card_code).filter(Boolean);
+    const bpMap = cardCodes.length ? await getBpBatch(cardCodes) : new Map();
+
+    const enriched = rows.map(r => {
+      const bp = bpMap.get(r.customer_card_code);
+      return {
+        ...r,
+        customer_name: bp?.cardName || r.customer_name,
+        phone: bp?.phone || null,
+      };
+    });
+
+    res.json({ success: true, data: enriched });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
   }
@@ -193,6 +209,7 @@ export const getSixMonthQueue = async (req, res) => {
       `SELECT
          le.opportunity_doc_entry AS id,
          le.equipment_interest   AS equipment,
+         le.source,
          le.timeline,
          le.reactivate_by,
          le.archive_reason       AS reason,

@@ -66,7 +66,10 @@ router.post('/leads/:id/hand-back', phoneVerifiedGate, crmLockedGate, requireRol
 // stage-entry work, so only phone gate (not qual gate) applies.
 router.post('/leads/:id/attempt', phoneVerifiedGate, crmLockedGate, logAttempt);
 router.post('/leads/:id/rapid-qualify', phoneVerifiedGate, rapidQualify);
-router.put('/leads/:id/full-qualify', phoneVerifiedGate, checkSession(TELECALLER_SAP_DB), fullQualify);
+// Full qualify is a MySQL write; the controller pushes to SAP best-effort and
+// swallows SAP failures, so a flaky Ashva login must not block the qualification
+// update. No checkSession gate here (unlike other SAP-dependent routes).
+router.put('/leads/:id/full-qualify', phoneVerifiedGate, fullQualify);
 
 // Meetings — both zoom and physical require phone verified + qualification.
 // SOP §2: "Incomplete qualification blocks bucket movement."

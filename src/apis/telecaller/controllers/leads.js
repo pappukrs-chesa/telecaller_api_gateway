@@ -171,7 +171,7 @@ const promiseQuery = (pool, sql, params = []) =>
 //   • Ashva enforces P.A.N. on every new BP (-10000908) → send a placeholder
 //     in BPFiscalTaxIDCollection.TaxId0. UNIQUE collisions (-2035) trigger
 //     a regenerate + retry, up to 3 attempts.
-const findOrCreateBusinessPartner = async ({ phone, name, email, address, pincode, city, state }) => {
+const findOrCreateBusinessPartner = async ({ phone, phone2, name, email, address, pincode, city, state }) => {
   const filter = encodeURIComponent(`Cellular eq '${phone}'`);
   const lookupUrl = `${BASE_URL}/BusinessPartners?$filter=${filter}&$select=CardCode`;
 
@@ -194,6 +194,9 @@ const findOrCreateBusinessPartner = async ({ phone, name, email, address, pincod
     ZipCode: pincode,
     Currency: 'INR',
     Cellular: phone,
+    // WhatsApp number captured at intake is persisted to SAP's Phone2 field;
+    // the lead-detail enrichment (sapBpCache.js -> Phone2) surfaces it as phone2.
+    ...(phone2 ? { Phone2: phone2 } : {}),
     City: city,
     Country: 'IN',
     EmailAddress: email || null,
@@ -346,7 +349,7 @@ export const createLead = async (req, res) => {
 
     // All inputs valid — now create/find the SAP BusinessPartner.
     const { cardCode } = await findOrCreateBusinessPartner({
-      phone: phoneNumber, name: leadName, email, address, pincode, city, state,
+      phone: phoneNumber, phone2: whatsappNumber, name: leadName, email, address, pincode, city, state,
     });
 
     const startDate = new Date().toISOString();

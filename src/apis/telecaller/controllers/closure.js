@@ -191,16 +191,27 @@ async function handleLost(req, res, oppId, ext) {
     });
   }
   // SOP §8: competitor_name and price_gap_range are required for LOST closure
-  if (!competitorName) {
+  // ONLY when the lost reason is 'competitor' or 'price'. For the other reasons
+  // (timing, features, budget, no_response, went_local, other) they are optional,
+  // so those reasons can actually be submitted (they stored as NULL below).
+  const needsCompetitor = lostReason === 'competitor' || lostReason === 'price';
+  if (needsCompetitor && !competitorName) {
     return res.status(422).json({
       success: false,
-      message: 'competitorName is required for LOST closure',
+      message: 'competitorName is required for competitor/price LOST closure',
     });
   }
-  if (!priceGapRange || !VALID_PRICE_GAPS.includes(priceGapRange)) {
+  if (needsCompetitor && (!priceGapRange || !VALID_PRICE_GAPS.includes(priceGapRange))) {
     return res.status(422).json({
       success: false,
       message: `priceGapRange is required — one of: ${VALID_PRICE_GAPS.join(', ')}`,
+    });
+  }
+  // If priceGapRange is supplied for any other reason, it must still be valid.
+  if (priceGapRange && !VALID_PRICE_GAPS.includes(priceGapRange)) {
+    return res.status(422).json({
+      success: false,
+      message: `priceGapRange must be one of: ${VALID_PRICE_GAPS.join(', ')}`,
     });
   }
 
