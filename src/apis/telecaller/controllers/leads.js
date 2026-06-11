@@ -404,9 +404,9 @@ export const createLead = async (req, res) => {
         (opportunity_doc_entry, customer_card_code, customer_name,
          purchase_type, equipment_interest, source,
          phone, whatsapp_number, email, city, state, pincode, address,
-         product1_id, product2_id,
+         product1_id, product2_id, category, interest_level, budget_range,
          assigned_to, stage, first_call_route)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')
     `;
     await promiseQuery(req.db.telecaller, insertSql, [
       oppDocEntry,
@@ -424,6 +424,9 @@ export const createLead = async (req, res) => {
       address || null,
       product1Id || null,
       product2Id || null,
+      category || null,
+      interestLevel || null,
+      budget || null,
       req.user?.username || ourEmployee || 'unknown',
       'new',
     ]);
