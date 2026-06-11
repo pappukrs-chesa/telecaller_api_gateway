@@ -39,6 +39,10 @@ const UDF_MAP = {
  */
 export async function syncUdfsToSap(opportunityDocEntry, fields) {
   if (!opportunityDocEntry || !BASE_URL) return;
+  // Every mapped field is a SAP UDF (U_*) that must be pre-created in Ashva.
+  // Until they exist, SAP rejects the PATCH ("Property 'U_...' is invalid").
+  // Skip entirely until the UDFs are created and SAP_SYNC_UDFS=true is set.
+  if (process.env.SAP_SYNC_UDFS !== 'true') return;
 
   const udfPayload = {};
   for (const [col, udf] of Object.entries(UDF_MAP)) {

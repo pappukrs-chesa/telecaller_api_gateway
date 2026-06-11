@@ -12,6 +12,10 @@ import { TELECALLER_SAP_DB } from '../../../config/apiConfigSetup.js';
 import { PROOFS_PUBLIC_PREFIX } from '../../../config/upload.js';
 
 const BASE_URL = process.env.BASE_URL;
+// SAP U_* UDFs (U_CrmStage, U_CompetitorEval, U_LostReason) must be pre-created
+// in Ashva. Until then, including them makes SAP reject the whole PATCH so the
+// standard closure fields (Status/ClosingPercentage) never apply. Gate them.
+const SAP_SYNC_UDFS = process.env.SAP_SYNC_UDFS === 'true';
 
 const promiseQuery = (pool, sql, params = []) =>
   new Promise((resolve, reject) => {
@@ -161,7 +165,7 @@ async function handleWon(req, res, oppId, ext) {
       ClosingPercentage: 100,
       PredictedClosingDate: wonToday,
       Remarks: `WON | Dispatch: ${dispatchDate} | Installation: ${installationDate}`,
-      U_CrmStage: 'closed_won',
+      ...(SAP_SYNC_UDFS ? { U_CrmStage: 'closed_won' } : {}),
     },
   }).catch((err) => {
     console.warn('[sap-closure] WON patch failed:', err.response?.data?.error?.message?.value || err.message);
@@ -252,9 +256,7 @@ async function handleLost(req, res, oppId, ext) {
       ClosingPercentage: 0,
       PredictedClosingDate: lostToday,
       Remarks: `LOST — ${lostReason} | Competitor: ${competitorName} | Gap: ${priceGapRange}${notes ? ` | Notes: ${notes}` : ''}`,
-      U_CrmStage: newStage,
-      U_CompetitorEval: competitorName,
-      U_LostReason: lostReason,
+      ...(SAP_SYNC_UDFS ? { U_CrmStage: newStage, U_CompetitorEval: competitorName, U_LostReason: lostReason } : {}),
     },
   }).catch((err) => {
     console.warn('[sap-closure] LOST patch failed:', err.response?.data?.error?.message?.value || err.message);

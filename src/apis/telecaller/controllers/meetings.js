@@ -127,6 +127,15 @@ export const scheduleZoomMeeting = async (req, res) => {
       pushStageToSap(oppId, nextStage);
     }
 
+    // Booking a Zoom meeting *is* deciding the online-meeting route — record it so
+    // the "Route Decided" checklist completes and the lead's first_call_route is set.
+    await promiseQuery(
+      req.db.telecaller,
+      `UPDATE lead_extensions SET first_call_route = 'online_meeting'
+       WHERE opportunity_doc_entry = ? AND (first_call_route IS NULL OR first_call_route = 'pending')`,
+      [oppId],
+    ).catch(() => {});
+
     // Notify the doctor (email + WhatsApp) with the meeting details — non-blocking.
     // Contact comes MySQL-first (persisted at intake) so it works even when the
     // live SAP BP lookup is slow/down; SAP is only a fallback.
@@ -382,6 +391,7 @@ export const schedulePhysicalMeeting = async (req, res) => {
          handoff_from = assigned_to,
          assigned_to = ?,
          stage = 'physical_meeting_scheduled',
+         first_call_route = 'physical_meeting',
          handed_off_at = NOW()
        WHERE opportunity_doc_entry = ?`,
       [salesperson, oppId],

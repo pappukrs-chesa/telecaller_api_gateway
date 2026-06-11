@@ -11,6 +11,12 @@ import { sapRequest } from './SapLogin.js';
 import { TELECALLER_SAP_DB } from '../config/apiConfigSetup.js';
 
 const BASE_URL = process.env.BASE_URL;
+// U_CrmStage is a SAP User-Defined Field that must be pre-created in Ashva
+// (Tools → Customization → User-Defined Fields on Sales Opportunities). Until it
+// exists, including it makes SAP reject the whole PATCH ("Property 'U_CrmStage'
+// ... is invalid") so even ClosingPercentage fails to sync. Set SAP_SYNC_UDFS=true
+// once the UDFs are created.
+const SYNC_UDFS = process.env.SAP_SYNC_UDFS === 'true';
 
 // CRM stage → SAP SalesProbability (header field).
 // StageKey lives on SalesOpportunitiesLines — we don't rewrite lines here.
@@ -40,9 +46,10 @@ export function pushStageToSap(opportunityDocEntry, stage) {
 
   const probability = STAGE_PROBABILITY[stage];
   const payload = {
-    U_CrmStage: stage,
+    ...(SYNC_UDFS ? { U_CrmStage: stage } : {}),
     ...(probability !== undefined ? { ClosingPercentage: probability } : {}),
   };
+  if (Object.keys(payload).length === 0) return;
 
   sapRequest({
     dbType: TELECALLER_SAP_DB,
