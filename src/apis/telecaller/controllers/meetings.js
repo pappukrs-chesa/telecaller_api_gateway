@@ -9,6 +9,7 @@
 import { PROOFS_PUBLIC_PREFIX } from '../../../config/upload.js';
 import { pushStageToSap } from '../../../utils/sapStageSync.js';
 import { sendMeetingEmail } from '../../../utils/meetingEmail.js';
+import { sendMeetingWhatsApp } from '../../../utils/meetingWhatsapp.js';
 import { getBpFromSap } from '../../../utils/sapBpCache.js';
 import { createZoomMeeting } from '../../../utils/zoomClient.js';
 
@@ -126,10 +127,13 @@ export const scheduleZoomMeeting = async (req, res) => {
       pushStageToSap(oppId, nextStage);
     }
 
-    // Send meeting notification emails (non-blocking)
+    // Notify the doctor (email + WhatsApp) with the meeting details — non-blocking.
+    // Contact comes MySQL-first (persisted at intake) so it works even when the
+    // live SAP BP lookup is slow/down; SAP is only a fallback.
     const [leadRow] = await promiseQuery(
       req.db.telecaller,
       `SELECT le.customer_card_code, le.customer_name, le.equipment_interest, le.budget_range, le.stage,
+              le.email AS lead_email, le.phone AS lead_phone, le.whatsapp_number AS lead_whatsapp,
               l.email AS telecaller_email
        FROM lead_extensions le
        LEFT JOIN login l ON l.username = ?
@@ -142,11 +146,12 @@ export const scheduleZoomMeeting = async (req, res) => {
       const extraEmailList = extra_emails
         ? extra_emails.split(',').map(e => e.trim()).filter(Boolean)
         : [];
+      // Email to the doctor (uses the persisted lead email first).
       sendMeetingEmail({
         meetingType: 'zoom',
         meetingAt: meeting_at,
-        customerName: bp?.cardName || leadRow.customer_name,
-        customerEmail: bp?.email,
+        customerName: leadRow.customer_name || bp?.cardName,
+        customerEmail: leadRow.lead_email || bp?.email,
         telecallerName: req.user?.username,
         telecallerEmail: leadRow.telecaller_email,
         extraEmails: extraEmailList,
@@ -155,6 +160,14 @@ export const scheduleZoomMeeting = async (req, res) => {
         notes: notes || null,
         stage: nextStage,
         zoomJoinUrl: zoom?.joinUrl,
+      }).catch(() => {});
+      // WhatsApp template to the doctor with the join link.
+      sendMeetingWhatsApp({
+        phone: leadRow.lead_whatsapp || leadRow.lead_phone || bp?.phone,
+        customerName: leadRow.customer_name || bp?.cardName,
+        meetingAt: meeting_at,
+        joinUrl: zoom?.joinUrl,
+        meetingType: 'zoom',
       }).catch(() => {});
     }
 

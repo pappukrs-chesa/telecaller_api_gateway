@@ -9,14 +9,20 @@
 
 import nodemailer from 'nodemailer';
 
+// Office 365 SMTP sender — same working config as the main gateway's order-
+// confirmation mailer. Only the password is read from env (MEETING_MAIL_PASS);
+// the from-address defaults to the shared sender and can be overridden via env.
+const MAIL_USER = process.env.MEETING_MAIL_USER || 'manojkumarp@chesadentalcare.com';
+const MAIL_PASS = process.env.MEETING_MAIL_PASS;
+
 const createTransporter = () =>
   nodemailer.createTransport({
     host: 'smtp.office365.com',
     port: 587,
     secure: false,
     auth: {
-      user: process.env.VARSHA_USER_EMAIL,
-      pass: process.env.VARSHA_USER_PASS,
+      user: MAIL_USER,
+      pass: MAIL_PASS,
     },
     tls: { ciphers: 'SSLv3' },
   });
@@ -141,8 +147,8 @@ export async function sendMeetingEmail({
   extraEmails = [],
   equipment, budgetRange, location, notes, stage, zoomJoinUrl,
 }) {
-  if (!process.env.VARSHA_USER_EMAIL || !process.env.VARSHA_USER_PASS) {
-    console.warn('[meeting-email] VARSHA_USER_EMAIL/PASS not configured — skipping email');
+  if (!MAIL_PASS) {
+    console.warn('[meeting-email] MEETING_MAIL_PASS not set — skipping email');
     return;
   }
 
@@ -165,7 +171,7 @@ export async function sendMeetingEmail({
   try {
     const transporter = createTransporter();
     await transporter.sendMail({
-      from: `"Chesa Dental Care" <${process.env.VARSHA_USER_EMAIL}>`,
+      from: `"Chesa Dental Care" <${MAIL_USER}>`,
       to: to.join(', ') || telecallerEmail,
       cc: telecallerEmail && to.length ? telecallerEmail : undefined,
       subject,
