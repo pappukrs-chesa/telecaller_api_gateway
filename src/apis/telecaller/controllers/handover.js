@@ -116,6 +116,24 @@ export const handoverToSales = async (req, res) => {
   }
 };
 
+// GET /sales/users — active sales-role logins, for the handover picker. The
+// handover endpoint takes a `salesUsername`, so the UI needs the list of valid
+// targets (with their SAP SalesPersonCode so we can flag any that can't route).
+export const listSalesUsers = async (req, res) => {
+  try {
+    const rows = await promiseQuery(
+      req.db.telecaller,
+      `SELECT username, full_name, role, sales_person_code, sap_employee_id
+         FROM login
+        WHERE active = 1 AND role IN ('sale_staff', 'coordinator', 'sale_head')
+        ORDER BY full_name, username`,
+    );
+    res.json({ success: true, data: rows });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+};
+
 // GET /sales/pipeline — leads handed to sales. sale_staff sees its own; a
 // coordinator / sale_head / manager / admin sees the whole handed-over pipeline.
 export const getSalesPipeline = async (req, res) => {

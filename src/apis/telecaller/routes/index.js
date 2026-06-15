@@ -37,7 +37,7 @@ import {
   approveDiscount, rejectDiscount, getPendingApprovals,
 } from '../controllers/discountApproval.js';
 import { closeLead, getClosureRecord } from '../controllers/closure.js';
-import { handoverToSales, getSalesPipeline } from '../controllers/handover.js';
+import { handoverToSales, getSalesPipeline, listSalesUsers } from '../controllers/handover.js';
 import { getDashboardAnalytics } from '../controllers/analytics.js';
 import { getNotifications, getUnreadCount, markRead, markAllRead } from '../controllers/notifications.js';
 
@@ -139,6 +139,8 @@ router.post('/leads/:id/handover',
   handoverToSales,
 );
 router.get('/sales/pipeline', requireRole('sale_staff', 'coordinator', 'sale_head', 'manager', 'admin'), getSalesPipeline);
+// Sales logins for the handover picker (who can a telecaller/manager route to).
+router.get('/sales/users', requireRole('telecaller', 'manager', 'admin'), listSalesUsers);
 
 // Recovery + drip — drip entry requires full qualification.
 // SOP §2: bucket movement blocked without qualification.
