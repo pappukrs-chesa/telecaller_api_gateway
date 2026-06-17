@@ -7,20 +7,17 @@
 // warning and flips the row to sap_sync_status='failed', but NEVER throws — the
 // MySQL lead_attempts row is already committed and the rep's flow is untouched.
 //
-// Gating (kept off until verified on live Ashva — same caution as SAP_SYNC_UDFS):
+// Gating:
 //   SAP_PUSH_CALL_ACTIVITIES=true   — master switch. Off ⇒ no-op.
-//   SAP_CALL_ACTIVITY_TYPE=<int>    — OCLT subject code for the activity
+//   SAP_CALL_ACTIVITY_TYPE=<int>    — optional OCLT subject code for the activity
 //                                     (discover via GET {BASE_URL}/ActivityTypes).
-//   SAP_STAGE_ACTIVITY_FIELD=<name> — SalesOpportunitiesLine property that links a
-//                                     stage row to an activity (DB OPR1.AtcEntry).
-//                                     Discover via $metadata. UNSET ⇒ BP/CardCode-
-//                                     level activity only (safe default).
+//   SAP_CALL_ACTIVITY_ENUM=<name>   — optional BoActivities override (default below).
 //
-// NOTE on stage linking: SAP Service-Layer PATCH of a document's line collection
-// replaces it, so we round-trip the FULL SalesOpportunitiesLines array and only
-// mutate the target line's activity field. A stage row links ONE activity, so this
-// pins the *latest* call to the current stage; every call remains queryable as an
-// activity under the opportunity's CardCode. Validate on a throwaway opp first.
+// Stage linking is NATIVE here: the Activity entity exposes SalesOpportunityId +
+// SalesOpportunityLine, so we pin the call straight onto the opportunity's current
+// stage row in the POST — no fragile SalesOpportunitiesLines PATCH. We GET the
+// opportunity once to read the current stage line (CurrentStageNo) and its
+// SalesPerson (for HandledBy, since the owner code isn't persisted in MySQL).
 
 import { sapRequest } from './SapLogin.js';
 import { TELECALLER_SAP_DB } from '../config/apiConfigSetup.js';
@@ -30,7 +27,6 @@ const ENABLED = process.env.SAP_PUSH_CALL_ACTIVITIES === 'true';
 const ACTIVITY_TYPE = process.env.SAP_CALL_ACTIVITY_TYPE
   ? Number(process.env.SAP_CALL_ACTIVITY_TYPE)
   : undefined;
-const STAGE_ACTIVITY_FIELD = process.env.SAP_STAGE_ACTIVITY_FIELD || '';
 // BoActivities enum value for a call. This B1 version has NO 'cn_PhoneCall' —
 // valid names are cn_Conversation / cn_Meeting / cn_Task / cn_Other / cn_Note /
 // cn_Campaign. A call is a Conversation (the outcome is in Details/Notes).
@@ -63,7 +59,8 @@ function fmt(when) {
 }
 
 /**
- * Push one call attempt to SAP as a Phone Call Activity — fire-and-forget.
+ * Push one call attempt to SAP as a Conversation Activity linked to the
+ * opportunity stage — fire-and-forget.
  * Resolves (never rejects); on failure it marks the row 'failed' for retry.
  *
  * @param {object}  args
@@ -98,10 +95,10 @@ export async function pushAttemptActivity({
   };
 
   try {
-    // One GET serves two needs: the stage line to link, and its SalesPerson for
-    // HandledBy (the owner code isn't persisted in MySQL). Non-fatal if it fails.
-    let lines = [];
-    let stageIdx = -1;
+    // GET the opportunity once: pick the current stage line (to pin the activity
+    // onto) and its SalesPerson (for HandledBy). Non-fatal if it fails — we still
+    // create the activity linked to the opportunity, just without a stage line.
+    let stageLine;
     let handledBy;
     try {
       const oppRes = await sapRequest({
@@ -109,9 +106,13 @@ export async function pushAttemptActivity({
         method: 'get',
         url: `${BASE_URL}/SalesOpportunities(${oppId})`,
       });
-      lines = oppRes.data?.SalesOpportunitiesLines || [];
-      stageIdx = lines.length - 1; // current/latest stage row
-      handledBy = lines[stageIdx]?.SalesPerson;
+      const opp = oppRes.data || {};
+      const lines = opp.SalesOpportunitiesLines || [];
+      // CurrentStageNo points at the active stage's LineNum; fall back to the last line.
+      const current =
+        lines.find((l) => l.LineNum === opp.CurrentStageNo) || lines[lines.length - 1];
+      stageLine = current?.LineNum;
+      handledBy = current?.SalesPerson;
     } catch (err) {
       console.warn(`[sap-activity] opp ${oppId} line fetch failed:`, sapErr(err));
     }
@@ -128,6 +129,9 @@ export async function pushAttemptActivity({
       ActivityDate: date,
       ActivityTime: time,
       Closed: 'tYES', // the call already happened
+      // Native opportunity-stage link (Activity entity fields).
+      SalesOpportunityId: oppId,
+      ...(stageLine != null ? { SalesOpportunityLine: stageLine } : {}),
       ...(handledBy ? { HandledBy: handledBy } : {}),
     };
 
@@ -138,24 +142,6 @@ export async function pushAttemptActivity({
       data: payload,
     });
     const activityCode = created.data?.ActivityCode ?? null;
-
-    // Optional: pin the activity onto the current stage line. Opt-in via
-    // SAP_STAGE_ACTIVITY_FIELD because the property name is patch-specific and a
-    // bad PATCH can disturb the line collection. Round-trips the full array.
-    if (activityCode && STAGE_ACTIVITY_FIELD && stageIdx >= 0) {
-      const nextLines = lines.map((l, i) => ({
-        LineNum: l.LineNum,
-        ...(i === stageIdx ? { [STAGE_ACTIVITY_FIELD]: activityCode } : {}),
-      }));
-      await sapRequest({
-        dbType: TELECALLER_SAP_DB,
-        method: 'patch',
-        url: `${BASE_URL}/SalesOpportunities(${oppId})`,
-        data: { SalesOpportunitiesLines: nextLines },
-      }).catch((err) =>
-        console.warn(`[sap-activity] stage-link failed opp ${oppId}:`, sapErr(err)),
-      );
-    }
 
     if (db && attemptId) {
       await promiseQuery(

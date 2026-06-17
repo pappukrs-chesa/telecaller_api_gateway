@@ -46,9 +46,9 @@ async function main() {
   try {
     const types = await sapRequest({
       dbType: TELECALLER_SAP_DB, method: 'get',
-      url: `${BASE_URL}/ActivityTypes?$select=Code,Name,Locked`,
+      url: `${BASE_URL}/ActivityTypes?$select=Code,Name`,
     });
-    (types.data?.value || []).forEach((t) => console.log(`  ${t.Code}\t${t.Name}${t.Locked === 'tYES' ? ' (locked)' : ''}`));
+    (types.data?.value || []).forEach((t) => console.log(`  ${t.Code}\t${t.Name}`));
   } catch (e) {
     console.log('  ActivityTypes fetch failed:', e.response?.data?.error?.message?.value || e.message);
   }
@@ -58,8 +58,9 @@ async function main() {
     console.log(`\n4) SalesOpportunities(${oppId}) lines:`);
     const opp = await sapRequest({
       dbType: TELECALLER_SAP_DB, method: 'get',
-      url: `${BASE_URL}/SalesOpportunities(${oppId})?$select=DocEntry,SalesOpportunitiesLines`,
+      url: `${BASE_URL}/SalesOpportunities(${oppId})`,
     });
+    console.log('  CurrentStageNo:', opp.data?.CurrentStageNo);
     console.log(JSON.stringify(opp.data?.SalesOpportunitiesLines, null, 2));
   } else {
     console.log('\n4) (pass an opportunity DocEntry as an arg to dump its lines)');
