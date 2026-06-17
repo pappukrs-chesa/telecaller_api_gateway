@@ -1,5 +1,7 @@
 // SAP Call-Activity Sync — logs each telecaller call attempt into SAP as a
-// Phone Call Activity (OCLG) on the lead's SalesOpportunity.
+// Conversation Activity (OCLG) on the lead's SalesOpportunity. (This B1 version's
+// BoActivities enum has no 'cn_PhoneCall', so a call = cn_Conversation; the call
+// outcome is carried in the activity's Details/Notes.)
 //
 // Mirrors the fire-and-forget posture of sapStageSync.js: a SAP failure logs a
 // warning and flips the row to sap_sync_status='failed', but NEVER throws — the
@@ -29,6 +31,11 @@ const ACTIVITY_TYPE = process.env.SAP_CALL_ACTIVITY_TYPE
   ? Number(process.env.SAP_CALL_ACTIVITY_TYPE)
   : undefined;
 const STAGE_ACTIVITY_FIELD = process.env.SAP_STAGE_ACTIVITY_FIELD || '';
+// BoActivities enum value for a call. This B1 version has NO 'cn_PhoneCall' —
+// valid names are cn_Conversation / cn_Meeting / cn_Task / cn_Other / cn_Note /
+// cn_Campaign. A call is a Conversation (the outcome is in Details/Notes).
+// Override with SAP_CALL_ACTIVITY_ENUM if your instance differs.
+const ACTIVITY_ENUM = process.env.SAP_CALL_ACTIVITY_ENUM || 'cn_Conversation';
 
 // Human-readable outcome → activity subject text (matches the UI OUTCOME_CONFIG).
 const OUTCOME_LABEL = {
@@ -100,7 +107,7 @@ export async function pushAttemptActivity({
       const oppRes = await sapRequest({
         dbType: TELECALLER_SAP_DB,
         method: 'get',
-        url: `${BASE_URL}/SalesOpportunities(${oppId})?$select=DocEntry,SalesOpportunitiesLines`,
+        url: `${BASE_URL}/SalesOpportunities(${oppId})`,
       });
       lines = oppRes.data?.SalesOpportunitiesLines || [];
       stageIdx = lines.length - 1; // current/latest stage row
@@ -112,7 +119,7 @@ export async function pushAttemptActivity({
     const { date, time } = fmt(attemptedAt);
     const payload = {
       CardCode: cardCode,
-      Activity: 'cn_PhoneCall',
+      Activity: ACTIVITY_ENUM,
       ...(ACTIVITY_TYPE !== undefined ? { ActivityType: ACTIVITY_TYPE } : {}),
       Details: `Call #${attemptNumber} - ${OUTCOME_LABEL[outcome] || outcome}`.slice(0, 50),
       Notes: [notes, `Logged by ${attemptedBy || 'unknown'} via Ashva CRM`]
