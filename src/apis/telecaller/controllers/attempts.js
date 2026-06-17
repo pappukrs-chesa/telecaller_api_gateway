@@ -4,6 +4,7 @@
 // recovery WhatsApp template via the dedicated endpoint.
 
 import { enumValidationError } from '../../../utils/dbErrors.js';
+import { pushAttemptActivity } from '../../../utils/sapActivitySync.js';
 
 const promiseQuery = (pool, sql, params = []) =>
   new Promise((resolve, reject) => {
@@ -55,13 +56,38 @@ export const logAttempt = async (req, res) => {
     const isCallType = type === 'call' || type === 'retry_call';
     const attemptNumber = isCallType ? nextNumber : 0;
 
-    await promiseQuery(
+    const attemptedBy = req.user?.username || 'unknown';
+    const insertResult = await promiseQuery(
       req.db.telecaller,
       `INSERT INTO lead_attempts
          (opportunity_doc_entry, attempt_type, attempt_number, outcome, attempted_by, notes)
        VALUES (?, ?, ?, ?, ?, ?)`,
-      [oppId, type, attemptNumber, outcome, req.user?.username || 'unknown', notes || null],
+      [oppId, type, attemptNumber, outcome, attemptedBy, notes || null],
     );
+
+    // Mirror the call into SAP as a Phone Call Activity on the opportunity.
+    // Fire-and-forget: a flaky SAP/Ashva login must never block the committed
+    // MySQL write. No-ops unless SAP_PUSH_CALL_ACTIVITIES=true. Only real calls
+    // become Phone Call activities (skip whatsapp_recovery rows).
+    if (isCallType) try {
+      const ext = await promiseQuery(
+        req.db.telecaller,
+        `SELECT customer_card_code FROM lead_extensions WHERE opportunity_doc_entry = ?`,
+        [oppId],
+      );
+      pushAttemptActivity({
+        db: req.db.telecaller,
+        attemptId: insertResult.insertId,
+        oppId,
+        cardCode: ext[0]?.customer_card_code,
+        attemptNumber,
+        outcome,
+        notes,
+        attemptedBy,
+      }).catch(() => {});
+    } catch (e) {
+      console.warn('[sap-activity] skip (lookup failed):', e.message);
+    }
 
     const triggerRecovery = type === 'call' && outcome === 'no_response' && nextNumber >= 4;
 
