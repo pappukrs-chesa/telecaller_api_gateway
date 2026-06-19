@@ -187,12 +187,15 @@ async function handleInboundMessage(pool, message) {
   const from = message.from; // phone number
   if (!from) return;
 
-  // Look up the most recent outbound message to this phone
+  // Look up the most recent outbound message to this phone.
+  // (whatsapp_messages timestamps the send as sent_at — there is no created_at
+  // column, so the old ORDER BY created_at threw and inbound replies matched
+  // nothing — D0.1.)
   const [recent] = await promiseQuery(
     pool,
     `SELECT opportunity_doc_entry, message_type, whatsapp_message_id
      FROM whatsapp_messages
-     WHERE phone = ? ORDER BY created_at DESC LIMIT 1`,
+     WHERE phone = ? ORDER BY sent_at DESC LIMIT 1`,
     [from],
   );
   if (!recent) {
