@@ -5,6 +5,7 @@
 
 import { enumValidationError } from '../../../utils/dbErrors.js';
 import { pushAttemptActivity } from '../../../utils/sapActivitySync.js';
+import { callLogState, validateChain } from '../../../utils/callLogState.js';
 
 const promiseQuery = (pool, sql, params = []) =>
   new Promise((resolve, reject) => {
@@ -40,16 +41,36 @@ export const logAttempt = async (req, res) => {
   }
 
   try {
-    // attempt_number is derived from existing rows so the client doesn't have
-    // to track it. Counts only the "call" + "retry_call" types.
-    const counts = await promiseQuery(
+    // Pull the prior call dispositions in order — they drive both the
+    // attempt_number and the disposition state machine (which outcomes are
+    // even legal next). Only "call"/"retry_call" rows carry a real disposition.
+    const priorRows = await promiseQuery(
       req.db.telecaller,
-      `SELECT COUNT(*) AS n FROM lead_attempts
-       WHERE opportunity_doc_entry = ? AND attempt_type IN ('call','retry_call')`,
+      `SELECT outcome FROM lead_attempts
+       WHERE opportunity_doc_entry = ? AND attempt_type IN ('call','retry_call')
+       ORDER BY attempt_number ASC, id ASC`,
       [oppId],
     );
-    const nextNumber = (counts[0]?.n || 0) + 1;
+    const priorOutcomes = priorRows.map((r) => r.outcome);
+    const nextNumber = priorOutcomes.length + 1;
     const type = attempt_type || 'call';
+    const isCallTypeEarly = type === 'call' || type === 'retry_call';
+
+    // Enforce the call-disposition state machine server-side (the UI mirrors it,
+    // but never trust the client). Only applies to real call attempts.
+    if (isCallTypeEarly) {
+      const { locked, lockReason, allowed } = callLogState(priorOutcomes);
+      if (locked) {
+        return res.status(409).json({ success: false, error: 'call_locked', message: lockReason });
+      }
+      if (!allowed.includes(outcome)) {
+        return res.status(422).json({
+          success: false,
+          error: 'illegal_outcome',
+          message: `"${outcome}" isn't a valid outcome here given the call history. Allowed: ${allowed.join(', ')}.`,
+        });
+      }
+    }
     // Only call/retry_call rows carry a call-sequence number. Non-call rows
     // (e.g. whatsapp_recovery) get 0 so they don't share/duplicate a call's
     // attempt_number (which previously made the value ambiguous per lead).
@@ -99,6 +120,87 @@ export const logAttempt = async (req, res) => {
   } catch (err) {
     if (enumValidationError(res, err)) return;
     console.error('logAttempt error:', err.message);
+    res.status(500).json({ success: false, message: err.message });
+  }
+};
+
+// PATCH /api/telecaller/leads/:id/attempts/:attemptId
+// Correct a mis-logged FIRST call attempt (and only the first). Industry call
+// logs are append-only; the one allowance is fixing an initial misclick. To
+// keep the history honest:
+//   - only Attempt #1 (the earliest call/retry_call row) is editable;
+//   - the new outcome is chain-validated — it's rejected if it would contradict
+//     a later, immutable attempt (e.g. setting #1 to "wrong number" when #2 is
+//     "engaged");
+//   - the row is stamped edited_at / edited_by for audit.
+export const editFirstAttempt = async (req, res) => {
+  const oppId = Number(req.params.id);
+  const attemptId = Number(req.params.attemptId);
+  const { outcome, notes } = req.body || {};
+
+  if (!Number.isInteger(oppId) || !Number.isInteger(attemptId)) {
+    return res.status(400).json({ success: false, message: 'Invalid lead id or attempt id' });
+  }
+  if (!outcome || !VALID_OUTCOMES.includes(outcome)) {
+    return res.status(422).json({
+      success: false, error: 'invalid_field_value',
+      message: `Invalid outcome "${outcome}". Expected one of: ${VALID_OUTCOMES.join(', ')}`,
+    });
+  }
+
+  try {
+    // Load all call dispositions in order so we can (a) confirm the target is
+    // Attempt #1 and (b) re-validate the whole chain with the new outcome.
+    const rows = await promiseQuery(
+      req.db.telecaller,
+      `SELECT id, attempt_number, outcome FROM lead_attempts
+       WHERE opportunity_doc_entry = ? AND attempt_type IN ('call','retry_call')
+       ORDER BY attempt_number ASC, id ASC`,
+      [oppId],
+    );
+    if (!rows.length) {
+      return res.status(404).json({ success: false, message: 'No call attempts found for this lead' });
+    }
+    const first = rows[0];
+    if (first.id !== attemptId) {
+      return res.status(403).json({
+        success: false,
+        error: 'not_first_attempt',
+        message: 'Only the first attempt can be corrected. Later attempts are read-only.',
+      });
+    }
+
+    // Rebuild the chain with Attempt #1 replaced; make sure no later attempt
+    // becomes illegal under the disposition rules.
+    const newChain = rows.map((r, i) => (i === 0 ? outcome : r.outcome));
+    const result = validateChain(newChain);
+    if (!result.ok) {
+      return res.status(409).json({
+        success: false,
+        error: 'chain_conflict',
+        message:
+          `Can't set Attempt #1 to "${outcome}" — it conflicts with Attempt #${result.conflictAttempt} ` +
+          `("${result.conflictOutcome}"). Correct or remove the later attempts first.`,
+      });
+    }
+
+    const editedBy = req.user?.username || 'unknown';
+    await promiseQuery(
+      req.db.telecaller,
+      `UPDATE lead_attempts
+          SET outcome = ?, notes = ?, edited_at = NOW(), edited_by = ?
+        WHERE id = ?`,
+      [outcome, notes ?? null, editedBy, attemptId],
+    );
+
+    res.json({
+      success: true,
+      message: 'Attempt #1 corrected',
+      data: { id: attemptId, outcome, notes: notes ?? null },
+    });
+  } catch (err) {
+    if (enumValidationError(res, err)) return;
+    console.error('editFirstAttempt error:', err.message);
     res.status(500).json({ success: false, message: err.message });
   }
 };

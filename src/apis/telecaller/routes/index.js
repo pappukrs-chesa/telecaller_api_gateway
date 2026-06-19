@@ -11,7 +11,7 @@ import { TELECALLER_SAP_DB } from '../../../config/apiConfigSetup.js';
 
 import { login } from '../controllers/auth.js';
 import { createLead, updateTimeline, verifyPhone, handBackLead } from '../controllers/leads.js';
-import { logAttempt } from '../controllers/attempts.js';
+import { logAttempt, editFirstAttempt } from '../controllers/attempts.js';
 import { rapidQualify, fullQualify } from '../controllers/qualification.js';
 import {
   scheduleZoomMeeting, schedulePhysicalMeeting,
@@ -24,7 +24,7 @@ import {
   getReactivationQueue, getSixMonthQueue, getQueueCounts,
 } from '../controllers/queues.js';
 import { getLeadDetail } from '../controllers/leadDetail.js';
-import { listEmployees, listItems, listSources } from '../controllers/sapRefs.js';
+import { listEmployees, listItems, listSources, listStates } from '../controllers/sapRefs.js';
 import { whatsappWebhookVerify, whatsappWebhookHandler } from '../controllers/webhooks.js';
 import {
   createQuotation, getQuotation, updateQuotation,
@@ -65,6 +65,8 @@ router.post('/leads/:id/hand-back', phoneVerifiedGate, crmLockedGate, requireRol
 // unverified leads cannot be called. Qualification endpoints are
 // stage-entry work, so only phone gate (not qual gate) applies.
 router.post('/leads/:id/attempt', phoneVerifiedGate, crmLockedGate, logAttempt);
+// Correct a mis-logged FIRST attempt only (chain-validated in the controller).
+router.patch('/leads/:id/attempts/:attemptId', phoneVerifiedGate, crmLockedGate, editFirstAttempt);
 router.post('/leads/:id/rapid-qualify', phoneVerifiedGate, rapidQualify);
 // Full qualify is a MySQL write; the controller pushes to SAP best-effort and
 // swallows SAP failures, so a flaky Ashva login must not block the qualification
@@ -152,6 +154,7 @@ router.post('/drip/exit/:id', phoneVerifiedGate, exitDrip);
 router.get('/sap/employees', checkSession(TELECALLER_SAP_DB), listEmployees);
 router.get('/sap/items', checkSession(TELECALLER_SAP_DB), listItems);
 router.get('/sap/sources', checkSession(TELECALLER_SAP_DB), listSources);
+router.get('/sap/states', checkSession(TELECALLER_SAP_DB), listStates);
 
 // Analytics (Phase 7)
 router.get('/analytics/dashboard', getDashboardAnalytics);

@@ -99,6 +99,51 @@ export const listSources = async (req, res) => {
   }
 };
 
+// ── SAP States (for lead intake state dropdown) ────────────────────
+// Ashva's state master (OCST) uses non-standard codes (e.g. Karnataka = 'KT',
+// not 'KA') and omits some states entirely. Driving the dropdown off this list
+// — and resolving the code from it on create — means a telecaller can only ever
+// pick a state SAP will accept, so the -5002 "state not configured" reject for
+// BusinessPartner create can't happen. `byName` lets createLead turn the chosen
+// state name into its exact SAP code without another round-trip.
+const STATES_CACHE_TTL_MS = 10 * 60 * 1000;
+let statesCache = null; // { fetchedAt, list, byName }
+
+export const getIndiaStates = async () => {
+  if (statesCache && Date.now() - statesCache.fetchedAt < STATES_CACHE_TTL_MS) {
+    return statesCache;
+  }
+  const resp = await sapRequest({
+    dbType: TELECALLER_SAP_DB,
+    method: 'get',
+    url: `${BASE_URL}/States?$filter=Country eq 'IN'&$select=Code,Name`,
+    headers: { Prefer: 'odata.maxpagesize=500' },
+  });
+  const rows = resp.data?.value || [];
+  const list = rows
+    .filter((r) => r.Code && r.Name)
+    .map((r) => ({ code: r.Code, name: r.Name }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+  const byName = Object.fromEntries(list.map((s) => [s.name, s.code]));
+  statesCache = { fetchedAt: Date.now(), list, byName };
+  console.log(`[telecaller] cached ${list.length} SAP states for Ashva`);
+  return statesCache;
+};
+
+export const listStates = async (req, res) => {
+  try {
+    const { list } = await getIndiaStates();
+    res.json({ success: true, data: list });
+  } catch (err) {
+    console.error('[telecaller/sap/states] error:', err.response?.data || err.message);
+    res.status(500).json({
+      success: false,
+      message: 'Failed to fetch states from SAP',
+      error: err.response?.data || err.message,
+    });
+  }
+};
+
 // ── SAP Items (for quotation builder) ──────────────────────────────
 const ITEMS_CACHE_TTL_MS = 10 * 60 * 1000;
 let itemsCache = null; // { fetchedAt, list }

@@ -13,7 +13,7 @@
 
 import { sapRequest } from '../../../utils/SapLogin.js';
 import { TELECALLER_SAP_DB } from '../../../config/apiConfigSetup.js';
-import { getActiveSalesEmployees } from './sapRefs.js';
+import { getActiveSalesEmployees, getIndiaStates } from './sapRefs.js';
 import { syncUdfsToSap } from '../../../utils/sapUdfSync.js';
 import { pushStageToSap } from '../../../utils/sapStageSync.js';
 import { enumValidationError } from '../../../utils/dbErrors.js';
@@ -29,25 +29,10 @@ const TEST_TAG = process.env.TEST_TAG || '[TELECALLER-TEST]';
 const ASHVA_BP_SERIES = 93;     // Series 84 was exhausted on 2026-05-18.
 const ASHVA_BP_GROUP_CODE = 100;
 
-// Indian state name → SAP B1 state code. SAP rejects creates with an unknown
-// state, so we fall back to "OTHER" if the lookup misses (and "Others" from
-// the form maps the same way). Add codes here as needed.
-const IN_STATE_CODE = {
-  'Andhra Pradesh': 'AP', 'Arunachal Pradesh': 'AR', 'Assam': 'AS',
-  'Bihar': 'BR', 'Chhattisgarh': 'CG', 'Goa': 'GA', 'Gujarat': 'GJ',
-  'Haryana': 'HR', 'Himachal Pradesh': 'HP', 'Jharkhand': 'JH',
-  'Karnataka': 'KA', 'Kerala': 'KL', 'Madhya Pradesh': 'MP',
-  'Maharashtra': 'MH', 'Manipur': 'MN', 'Meghalaya': 'ML',
-  'Mizoram': 'MZ', 'Nagaland': 'NL', 'Odisha': 'OD', 'Punjab': 'PB',
-  'Rajasthan': 'RJ', 'Sikkim': 'SK', 'Tamil Nadu': 'TN', 'Telangana': 'TG',
-  'Tripura': 'TR', 'Uttar Pradesh': 'UP', 'Uttarakhand': 'UK',
-  'West Bengal': 'WB',
-  'Andaman and Nicobar Islands': 'AN', 'Chandigarh': 'CH',
-  'Dadra and Nagar Haveli and Daman and Diu': 'DN',
-  'Delhi': 'DL', 'Jammu and Kashmir': 'JK', 'Ladakh': 'LA',
-  'Lakshadweep': 'LD', 'Puducherry': 'PY',
-};
-const resolveStateCode = (state) => IN_STATE_CODE[state] || 'OTH';
+// State name → SAP code is resolved live from Ashva's own States master
+// (see getIndiaStates in sapRefs.js). A hardcoded map drifted from Ashva's
+// non-standard codes (Karnataka is 'KT' there, not 'KA') and caused -5002
+// rejects, so it was removed in favor of the SAP-sourced lookup.
 
 // Placeholder PAN for the BPFiscalTaxIDCollection.TaxId0 field.
 // Format follows SAP B1's India PAN regex: [A-Z]{5}[0-9]{4}[A-Z]
@@ -171,7 +156,7 @@ const promiseQuery = (pool, sql, params = []) =>
 //   • Ashva enforces P.A.N. on every new BP (-10000908) → send a placeholder
 //     in BPFiscalTaxIDCollection.TaxId0. UNIQUE collisions (-2035) trigger
 //     a regenerate + retry, up to 3 attempts.
-const findOrCreateBusinessPartner = async ({ phone, phone2, name, email, address, pincode, city, state }) => {
+const findOrCreateBusinessPartner = async ({ phone, phone2, name, email, address, pincode, city, stateCode }) => {
   const filter = encodeURIComponent(`Cellular eq '${phone}'`);
   const lookupUrl = `${BASE_URL}/BusinessPartners?$filter=${filter}&$select=CardCode`;
 
@@ -184,8 +169,8 @@ const findOrCreateBusinessPartner = async ({ phone, phone2, name, email, address
     return { cardCode: lookup.data.value[0].CardCode, created: false };
   }
 
-  let stateCode = resolveStateCode(state);
-
+  // stateCode is resolved upstream from SAP's own States master, so it's always
+  // a code Ashva accepts (no KA/KT-style drift, no dead 'OTH' fallback).
   const buildBpData = (taxId) => ({
     CardName: TEST_MODE ? `${TEST_TAG} ${name}` : name,
     CardType: 'cCustomer',
@@ -230,7 +215,6 @@ const findOrCreateBusinessPartner = async ({ phone, phone2, name, email, address
   });
 
   let lastError;
-  let triedFallbackState = false;
   for (let attempt = 1; attempt <= 4; attempt++) {
     const bpData = buildBpData(generatePlaceholderPAN(name));
     try {
@@ -249,14 +233,6 @@ const findOrCreateBusinessPartner = async ({ phone, phone2, name, email, address
       const sapPayload = err.response?.data;
       if (isSapDuplicateError(sapPayload) && attempt < 4) {
         console.warn(`[createLead] Ashva -2035 PAN collision on attempt ${attempt}, retrying with new PAN`);
-        continue;
-      }
-      // Unknown/invalid state code for Ashva — retry once with the OTH catch-all
-      // so the lead still gets created (CSR can correct the state in SAP later).
-      if (isSapStateError(sapPayload) && !triedFallbackState && stateCode !== 'OTH') {
-        console.warn(`[createLead] Ashva rejected state '${stateCode}' (-5002); retrying with 'OTH'`);
-        triedFallbackState = true;
-        stateCode = 'OTH';
         continue;
       }
       throw err; // not a retryable collision
@@ -309,10 +285,11 @@ export const createLead = async (req, res) => {
       message: `Invalid interestLevel "${interestLevel}". Expected one of: ${Object.keys(INTEREST_LEVEL_CODE).join(', ')}`,
     });
   }
+  // The sales employee is now assigned later at the handover stage, so an owner
+  // is OPTIONAL at intake. If the caller still sends a numeric EmployeeID we
+  // honor it; otherwise the opportunity is created unowned (SalesPerson -1) and
+  // gets its real salesperson on handover (see handover.js).
   const ownerId = Number.isInteger(Number(ourEmployee)) ? Number(ourEmployee) : null;
-  if (ownerId == null) {
-    return res.status(400).json({ success: false, message: 'ourEmployee is required (numeric EmployeeID)' });
-  }
   // SAP rejects a SalesOpportunity whose Potential Amount is <= 0, so budget is
   // effectively mandatory — fail fast with a clear 422 instead of a SAP -5002 500.
   const budgetAmount = toNumericBudget(budget);
@@ -324,18 +301,39 @@ export const createLead = async (req, res) => {
   }
 
   try {
-    // Confirm the picked employee is active in Ashva (read-only SAP lookup, no
-    // BP created yet). DataOwnershipfield = EmployeeID, SalesPerson = SalesPersonCode.
-    const { byId } = await getActiveSalesEmployees();
-    const ownerRow = byId[ownerId];
-    if (!ownerRow) {
+    // If an owner was supplied, confirm it's active in Ashva (read-only SAP
+    // lookup, no BP created yet). DataOwnershipfield = EmployeeID, SalesPerson =
+    // SalesPersonCode. When no owner is supplied the opportunity is created
+    // unowned — SAP's "no salesperson" sentinel (-1) — and is assigned at
+    // handover. SAP rejects an empty SalesPerson, so -1 is the explicit default.
+    let ownerCode;
+    let ownerSalesPersonCode = -1;
+    if (ownerId != null) {
+      const { byId } = await getActiveSalesEmployees();
+      const ownerRow = byId[ownerId];
+      if (!ownerRow) {
+        return res.status(422).json({
+          success: false,
+          message: `Employee ${ownerId} is not an active sales employee in Ashva. Pick from /api/telecaller/sap/employees.`,
+        });
+      }
+      ownerCode = ownerRow.employeeId;
+      ownerSalesPersonCode = ownerRow.salesPersonCode;
+    }
+
+    // Resolve the state to Ashva's own code from its States master. The intake
+    // dropdown is populated from this same list, so a valid pick always resolves;
+    // a stale/unknown value is rejected up front (before any BP is created)
+    // instead of failing deep in the SAP create with a -5002.
+    const { byName: stateByName } = await getIndiaStates();
+    const stateCode = state ? stateByName[state] : null;
+    if (state && !stateCode) {
       return res.status(422).json({
         success: false,
-        message: `Employee ${ownerId} is not an active sales employee in Ashva. Pick from /api/telecaller/sap/employees.`,
+        error: 'invalid_state',
+        message: `State "${state}" is not configured in SAP for Ashva. Please choose a state from the list.`,
       });
     }
-    const ownerCode = ownerRow.employeeId;
-    const ownerSalesPersonCode = ownerRow.salesPersonCode;
 
     const sourceCode = await resolveSourceCode(source);
     if (source && sourceCode == null) {
@@ -349,7 +347,7 @@ export const createLead = async (req, res) => {
 
     // All inputs valid — now create/find the SAP BusinessPartner.
     const { cardCode } = await findOrCreateBusinessPartner({
-      phone: phoneNumber, phone2: whatsappNumber, name: leadName, email, address, pincode, city, state,
+      phone: phoneNumber, phone2: whatsappNumber, name: leadName, email, address, pincode, city, stateCode,
     });
 
     const startDate = new Date().toISOString();
@@ -365,7 +363,7 @@ export const createLead = async (req, res) => {
       MaxLocalTotal: budgetAmount,
       MaxSystemTotal: budgetAmount,
       LinkedDocumentType: -1,
-      DataOwnershipfield: ownerCode,
+      ...(ownerCode != null ? { DataOwnershipfield: ownerCode } : {}),
       SalesPerson: ownerSalesPersonCode,
       // Source is a numeric SequenceNo in SAP — omit the key entirely when
       // unresolved so SAP doesn't get a string and fail the create.
@@ -377,7 +375,7 @@ export const createLead = async (req, res) => {
           ClosingDate: closing,
           StageKey: 1,
           MaxLocalTotal: budgetAmount,
-          DataOwnershipfield: ownerCode,
+          ...(ownerCode != null ? { DataOwnershipfield: ownerCode } : {}),
           SalesPerson: ownerSalesPersonCode,
         },
       ],
