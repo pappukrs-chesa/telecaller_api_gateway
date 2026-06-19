@@ -24,10 +24,20 @@ export const TRACK_CADENCE_DAYS = {
   '6_plus_month':  [0, 14, 28, 42, 56, 70, 84, 98, 112, 126, 140, 154, 168],
 };
 
+// Maps a lead's timeline bucket (lead_extensions.timeline ENUM — note 3/6 are
+// PLURAL: '1_month','3_months','6_plus_months') to a drip track
+// (drip_sequence_state.track ENUM — SINGULAR: '1_month','3_month','6_plus_month').
+// D0.4 — the plural bucket keys were missing, so '3_months'/'6_plus_months'
+// resolved to undefined and enterDrip 422'd; only '1_month' ever worked. Both the
+// plural column values and the singular track names are accepted, so a bucket
+// from the DB or an explicit `track` from a caller both resolve.
 const TIMELINE_TO_TRACK = {
-  '1_month': '1_month',
-  '3_month': '3_month',
-  '6_plus_month': '6_plus_month',
+  '1_month':       '1_month',
+  '3_months':      '3_month',
+  '6_plus_months': '6_plus_month',
+  // singular track names accepted too (explicit `track` / legacy callers)
+  '3_month':       '3_month',
+  '6_plus_month':  '6_plus_month',
 };
 
 export const enterDrip = async (req, res) => {
