@@ -47,7 +47,7 @@ export const getPipelineQueue = async (req, res) => {
          ) AS last_attempt_time
        FROM lead_extensions le
        WHERE le.assigned_to = ?
-         AND le.stage NOT IN ('won','lost','dormant','archived','physical_meeting_scheduled')
+         AND le.stage NOT IN ('won','lost','closed_won','closed_lost','dormant','archived','physical_meeting_scheduled')
          AND le.dormant_since IS NULL
        ORDER BY le.updated_at DESC`,
       [req.user?.username || ''],
@@ -84,7 +84,7 @@ export const getNoResponseQueue = async (req, res) => {
        JOIN lead_attempts la ON la.opportunity_doc_entry = le.opportunity_doc_entry
        WHERE la.attempt_type IN ('call','retry_call')
          AND le.assigned_to = ?
-         AND le.stage NOT IN ('won','lost','dormant','archived')
+         AND le.stage NOT IN ('won','lost','closed_won','closed_lost','dormant','archived')
        GROUP BY le.opportunity_doc_entry
        HAVING attempts >= 4 AND SUM(la.outcome = 'no_response') = COUNT(*)
        ORDER BY last_attempt DESC`,
@@ -146,7 +146,7 @@ export const getIdleQueue = async (req, res) => {
        FROM lead_extensions le
        LEFT JOIN lead_attempts la ON la.opportunity_doc_entry = le.opportunity_doc_entry
        WHERE le.assigned_to = ?
-         AND le.stage NOT IN ('won','lost','dormant','archived')
+         AND le.stage NOT IN ('won','lost','closed_won','closed_lost','dormant','archived')
        GROUP BY le.opportunity_doc_entry
        HAVING idle_days >= ?
        ORDER BY idle_days DESC`,
@@ -218,7 +218,7 @@ export const getSixMonthQueue = async (req, res) => {
        LEFT JOIN closure_records cr ON cr.opportunity_doc_entry = le.opportunity_doc_entry
        WHERE (le.timeline = '6_plus_months' OR le.reactivation_flag = TRUE
               OR cr.reactivation_flag = TRUE)
-         AND le.stage NOT IN ('won','archived')
+         AND le.stage NOT IN ('won','closed_won','archived')
          AND le.assigned_to = ?
        ORDER BY le.reactivate_by ASC, le.updated_at DESC`,
       [req.user?.username || ''],
@@ -235,7 +235,7 @@ export const getQueueCounts = async (req, res) => {
     const [pipeline] = await promiseQuery(
       req.db.telecaller,
       `SELECT COUNT(*) AS n FROM lead_extensions
-       WHERE assigned_to = ? AND stage NOT IN ('won','lost','dormant','archived')`,
+       WHERE assigned_to = ? AND stage NOT IN ('won','lost','closed_won','closed_lost','dormant','archived')`,
       [owner],
     );
     const [drip] = await promiseQuery(
@@ -255,7 +255,7 @@ export const getQueueCounts = async (req, res) => {
        JOIN lead_attempts la ON la.opportunity_doc_entry = le.opportunity_doc_entry
        WHERE la.attempt_type IN ('call','retry_call')
          AND le.assigned_to = ?
-         AND le.stage NOT IN ('won','lost','dormant','archived')
+         AND le.stage NOT IN ('won','lost','closed_won','closed_lost','dormant','archived')
        GROUP BY le.opportunity_doc_entry
        HAVING COUNT(*) >= 4 AND SUM(la.outcome = 'no_response') = COUNT(*)`,
       [owner],
@@ -268,7 +268,7 @@ export const getQueueCounts = async (req, res) => {
                 DATEDIFF(NOW(), COALESCE(MAX(la.attempted_at), le.updated_at)) AS idle_days
          FROM lead_extensions le
          LEFT JOIN lead_attempts la ON la.opportunity_doc_entry = le.opportunity_doc_entry
-         WHERE le.assigned_to = ? AND le.stage NOT IN ('won','lost','dormant','archived')
+         WHERE le.assigned_to = ? AND le.stage NOT IN ('won','lost','closed_won','closed_lost','dormant','archived')
          GROUP BY le.opportunity_doc_entry
          HAVING idle_days >= ?
        ) sub`,
@@ -285,7 +285,7 @@ export const getQueueCounts = async (req, res) => {
       req.db.telecaller,
       `SELECT COUNT(*) AS n FROM lead_extensions
        WHERE (timeline = '6_plus_months' OR reactivation_flag = TRUE)
-         AND stage NOT IN ('won','archived') AND assigned_to = ?`,
+         AND stage NOT IN ('won','closed_won','archived') AND assigned_to = ?`,
       [owner],
     );
 

@@ -35,11 +35,18 @@ export default async function processDripMessages(job) {
   console.log('[drip-engine] Scanning for due messages...');
 
   const dueRows = await promiseQuery(
+    // D0.5 — never message a lead that has left the active funnel. closure.js
+    // writes stage='closed_won'/'closed_lost'; the engine must skip those (and
+    // already-archived/dormant leads) even if an exit was missed upstream.
+    // D0.8 — oldest-due first so a backlog of >50 rows can't starve the same leads.
     `SELECT d.id, d.opportunity_doc_entry, d.track, d.current_message_index, d.send_attempts,
             le.equipment_interest, le.whatsapp_number, le.phone
      FROM drip_sequence_state d
      JOIN lead_extensions le ON le.opportunity_doc_entry = d.opportunity_doc_entry
      WHERE d.status = 'active' AND d.next_message_at <= NOW()
+       AND le.stage NOT IN ('closed_won','closed_lost','won','lost','dormant','archived')
+       AND le.dormant_since IS NULL
+     ORDER BY d.next_message_at ASC
      LIMIT 50`,
   );
 
@@ -59,8 +66,29 @@ export default async function processDripMessages(job) {
       continue;
     }
 
-    const nextIndex = row.current_message_index + 1;
-    const isTrackComplete = nextIndex >= cadence.length;
+    // D0.7 — current_message_index is the index of the NEXT touch to send (0 on
+    // entry, before anything is sent). The old code sent cadence[current+1],
+    // which silently skipped cadence[0] (the Day-0 "first message now") and
+    // delivered one fewer touch than the track defines. We now send
+    // cadence[sendIndex] and advance to sendIndex+1.
+    const sendIndex = row.current_message_index;
+    if (sendIndex >= cadence.length) {
+      // Defensive: index already past the last touch — close the track out
+      // without sending (rare; guards against a corrupt/legacy index value).
+      await promiseQuery(
+        `UPDATE drip_sequence_state
+           SET status = 'exited_completed', exited_at = NOW(), exit_reason = 'Track completed', send_attempts = 0
+         WHERE id = ? AND status = 'active'`,
+        [row.id],
+      );
+      await promiseQuery(
+        `UPDATE lead_extensions SET dormant_since = NOW(), archive_reason = 'Drip track completed without engagement'
+         WHERE opportunity_doc_entry = ? AND dormant_since IS NULL`,
+        [row.opportunity_doc_entry],
+      );
+      completed++;
+      continue;
+    }
 
     // D0.2 — resolve a recipient. Prefer the contact captured on the lead: the
     // common Engaged→drip lead has never been messaged, so it has no
@@ -91,7 +119,7 @@ export default async function processDripMessages(job) {
       const { messageId } = await sendWhatsAppTemplate({
         to: phone,
         templateName,
-        variables: [row.equipment_interest || 'dental equipment', String(nextIndex)],
+        variables: [row.equipment_interest || 'dental equipment', String(sendIndex)],
       });
 
       // Log the sent message
@@ -99,7 +127,7 @@ export default async function processDripMessages(job) {
         `INSERT INTO whatsapp_messages
            (opportunity_doc_entry, phone, template_name, message_type, whatsapp_message_id, payload)
          VALUES (?, ?, ?, 'drip', ?, ?)`,
-        [row.opportunity_doc_entry, phone, templateName, messageId, JSON.stringify({ track: row.track, index: nextIndex })],
+        [row.opportunity_doc_entry, phone, templateName, messageId, JSON.stringify({ track: row.track, index: sendIndex })],
       );
 
       sendOk = true;
@@ -131,15 +159,16 @@ export default async function processDripMessages(job) {
       continue;
     }
 
-    // Send succeeded — reset the failure counter and advance / complete the track.
-    if (isTrackComplete) {
-      // Track finished — exit and mark dormant
+    // Send succeeded — reset the failure counter and advance to the next touch
+    // (or complete the track once the final touch has gone out).
+    const nextIndex = sendIndex + 1;
+    if (nextIndex >= cadence.length) {
       await promiseQuery(
         `UPDATE drip_sequence_state
-           SET status = 'exited_completed', exited_at = NOW(), exit_reason = 'Track completed',
-               last_message_sent_at = NOW(), send_attempts = 0
+           SET current_message_index = ?, status = 'exited_completed', exited_at = NOW(),
+               exit_reason = 'Track completed', last_message_sent_at = NOW(), send_attempts = 0
          WHERE id = ?`,
-        [row.id],
+        [nextIndex, row.id],
       );
       await promiseQuery(
         `UPDATE lead_extensions SET dormant_since = NOW(), archive_reason = 'Drip track completed without engagement'
@@ -148,8 +177,8 @@ export default async function processDripMessages(job) {
       );
       completed++;
     } else {
-      // Advance index and schedule next message
-      const nextDayOffset = cadence[nextIndex] - cadence[row.current_message_index];
+      // Schedule the next touch at its cadence gap from the one just sent.
+      const nextDayOffset = cadence[nextIndex] - cadence[sendIndex];
       await promiseQuery(
         `UPDATE drip_sequence_state SET
            current_message_index = ?,

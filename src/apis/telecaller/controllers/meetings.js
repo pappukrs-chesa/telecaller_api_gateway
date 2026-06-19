@@ -347,7 +347,7 @@ const pickSalesperson = async (db) => {
     db,
     `SELECT assigned_to, COUNT(*) AS lead_count
        FROM lead_extensions
-      WHERE stage NOT IN ('won','lost','dormant','archived')
+      WHERE stage NOT IN ('won','lost','closed_won','closed_lost','dormant','archived')
         AND assigned_to LIKE 'sales:%'
    GROUP BY assigned_to
    ORDER BY lead_count ASC

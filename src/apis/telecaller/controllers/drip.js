@@ -14,8 +14,10 @@ const promiseQuery = (pool, sql, params = []) =>
     pool.query(sql, params, (err, rows) => (err ? reject(err) : resolve(rows)));
   });
 
-// Per-track delay schedules (in days). Day 0 is "first message sent now".
-// Length of array also serves as the "track completed" sentinel.
+// Per-track delay schedules (in days from entry). `current_message_index` is the
+// index of the NEXT touch to send: 0 on entry (nothing sent yet) — the drip
+// engine sends cadence[index] then advances to index+1. The array length doubles
+// as the "track completed" sentinel (index === length ⇒ every touch has gone out).
 export const TRACK_CADENCE_DAYS = {
   '1_month':       [0, 1, 2, 3, 6, 9, 12, 15, 17],
   '3_month':       [0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80, 85, 90],
