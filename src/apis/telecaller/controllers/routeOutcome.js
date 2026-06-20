@@ -1,0 +1,173 @@
+// Outcome → route dispatcher (P1.6 + branches P1.7 callback / P1.8 not-interested /
+// P1.9 no-response / P1.10 concurrency).
+//
+// Called inside logAttempt's transaction AFTER the attempt row is inserted. Given
+// the logged call outcome plus the rep's `ready_now` / `not_interested_reason` /
+// `callback_at` inputs, it moves the lead deterministically per the Lead-Journey
+// flowchart and Build-Spec Amendment 1. Every path terminates in one of three
+// end-states: ARCHIVED, PHYSICAL MEETING (left to the gated meeting flow), or
+// RE-QUALIFICATION.
+//
+// `tx` is a withTransaction handle (`tx.query(sql, params) -> rows`). The lead row
+// is read FOR UPDATE so the per-callback-request retry counter is concurrency-safe
+// (P1.10) without a separate optimistic check.
+//
+// NOTE: not yet wired into logAttempt — that lands behind a default-off
+// ROUTE_OUTCOMES flag once the frontend (Phase 6) sends the new fields.
+
+import { TIMELINE_TO_TRACK, enterDripForLead } from './drip.js';
+import { nextWorkingSlot, SLOTS } from '../../../utils/istClock.js';
+
+export const NOT_INTERESTED_REASONS = ['genuine_no', 'timing_budget', 'already_purchased'];
+const CALLBACK_MAX_TRIES = 2;       // Amendment Gap 2: 1-2 no-answer tries, then drip
+const NO_RESPONSE_EXHAUSTED_AT = 4; // 4th no_response with no contact → archive
+const RE_TOUCH_MONTHS = 24;         // already-purchased re-touch horizon
+
+const mysqlDate = (m) => m.format('YYYY-MM-DD HH:mm:ss');
+const defaultCallbackAt = () => mysqlDate(nextWorkingSlot(undefined, SLOTS.eveningCall));
+
+// ARCHIVED end-state: leave every active queue (stage-filtered AND dormant-filtered).
+const archiveLead = (tx, oppId, reason) =>
+  tx.query(
+    `UPDATE lead_extensions
+        SET stage = 'archived',
+            dormant_since = COALESCE(dormant_since, NOW()),
+            archive_reason = ?
+      WHERE opportunity_doc_entry = ?`,
+    [reason, oppId],
+  );
+
+// RE-QUALIFICATION end-state marker. The full work-item + fresh-recapture surface
+// is finalized in Phase 5 (P5.1/P5.2/P5.5); here we flag it for the reactivation
+// surface and record why.
+const markRequalification = (tx, oppId, reason) =>
+  tx.query(
+    `UPDATE lead_extensions SET reactivation_flag = TRUE, archive_reason = ? WHERE opportunity_doc_entry = ?`,
+    [reason, oppId],
+  );
+
+// Already-purchased → park with a +N-month re-touch date. The scanner that
+// re-seeds FIRST CONTACT at term is P5.4. Does NOT set stage='archived' so the
+// reactivation/six-month queue can still surface it.
+const scheduleReTouch = (tx, oppId, months, reason) =>
+  tx.query(
+    `UPDATE lead_extensions
+        SET reactivation_flag = TRUE,
+            reactivate_by = DATE_ADD(CURDATE(), INTERVAL ? MONTH),
+            dormant_since = COALESCE(dormant_since, NOW()),
+            archive_reason = ?
+      WHERE opportunity_doc_entry = ?`,
+    [months, reason, oppId],
+  );
+
+const clearCallback = (tx, oppId) =>
+  tx.query(
+    `UPDATE lead_extensions SET callback_at = NULL, callback_retry_count = 0 WHERE opportunity_doc_entry = ?`,
+    [oppId],
+  );
+
+/**
+ * @param {object} tx  withTransaction handle (tx.query)
+ * @param {object} ctx { oppId, outcome, attemptNumber, readyNow, notInterestedReason, callbackAt }
+ * @returns {Promise<{route: string}>} a summary of the routing decision
+ */
+export const routeOutcome = async (tx, ctx) => {
+  const {
+    oppId, outcome, attemptNumber = 0,
+    readyNow = false, notInterestedReason = null, callbackAt = null,
+  } = ctx;
+
+  const rows = await tx.query(
+    `SELECT timeline, callback_at, callback_retry_count
+       FROM lead_extensions WHERE opportunity_doc_entry = ? FOR UPDATE`,
+    [oppId],
+  );
+  const lead = rows[0] || {};
+  const track = TIMELINE_TO_TRACK[lead.timeline];
+  const hasPendingCallback = lead.callback_at != null;
+  const needTrack = () => {
+    if (!track) {
+      const e = new Error(`Lead ${oppId} has no timeline bucket — cannot enter a drip`);
+      e.code = 'NO_TIMELINE';
+      throw e;
+    }
+    return track;
+  };
+
+  switch (outcome) {
+    case 'engaged': {
+      // A connected callback is just a normal call (Amendment Gap 1): clear the
+      // callback state, then route exactly like any Engaged call.
+      if (hasPendingCallback) await clearCallback(tx, oppId);
+      if (readyNow) return { route: 'meeting_pending' }; // → 6/6 gate + meeting flow
+      await enterDripForLead(tx, oppId, needTrack(), 'engaged_not_ready');
+      return { route: 'drip', track, originOutcome: 'engaged_not_ready' };
+    }
+
+    case 'not_interested': {
+      if (hasPendingCallback) await clearCallback(tx, oppId);
+      if (!NOT_INTERESTED_REASONS.includes(notInterestedReason)) {
+        const e = new Error('not_interested_reason is required (genuine_no | timing_budget | already_purchased)');
+        e.code = 'REASON_REQUIRED';
+        throw e;
+      }
+      if (notInterestedReason === 'genuine_no') {
+        await archiveLead(tx, oppId, 'Not interested — genuine no / wrong fit');
+        return { route: 'archived', reason: notInterestedReason };
+      }
+      if (notInterestedReason === 'timing_budget') {
+        await markRequalification(tx, oppId, 'Not interested — timing/budget; re-qualify');
+        return { route: 'requalification', reason: notInterestedReason };
+      }
+      await scheduleReTouch(tx, oppId, RE_TOUCH_MONTHS, 'Already purchased — 24-month re-touch');
+      return { route: 're_touch', months: RE_TOUCH_MONTHS, reason: notInterestedReason };
+    }
+
+    case 'call_back_requested': {
+      // A NEW callback request always starts a fresh count (Amendment Gap 2).
+      const at = callbackAt || defaultCallbackAt();
+      await tx.query(
+        `UPDATE lead_extensions SET callback_at = ?, callback_retry_count = 0 WHERE opportunity_doc_entry = ?`,
+        [at, oppId],
+      );
+      return { route: 'callback_scheduled', callbackAt: at };
+    }
+
+    case 'no_response': {
+      if (hasPendingCallback) {
+        // Callback no-answer (Amendment Gap 2): bounded retries, then drip on the
+        // EXISTING bucket — never a fresh callback loop, so the path terminates.
+        const tries = (lead.callback_retry_count || 0) + 1;
+        if (tries < CALLBACK_MAX_TRIES) {
+          await tx.query(
+            `UPDATE lead_extensions SET callback_retry_count = ?, callback_at = ? WHERE opportunity_doc_entry = ?`,
+            [tries, defaultCallbackAt(), oppId],
+          );
+          return { route: 'callback_retry', tries };
+        }
+        await enterDripForLead(tx, oppId, needTrack(), 'callback_exhausted');
+        await clearCallback(tx, oppId);
+        return { route: 'drip', track, originOutcome: 'callback_exhausted' };
+      }
+      // Normal no-response: keep trying until exhausted, then archive.
+      if (attemptNumber >= NO_RESPONSE_EXHAUSTED_AT) {
+        await archiveLead(tx, oppId, 'No response — attempts exhausted');
+        return { route: 'archived' };
+      }
+      return { route: 'retry', attemptNumber };
+    }
+
+    case 'wrong_number':
+      // Recovery via alt channel (7-day) is a dedicated flow (Phase 5); the call
+      // disposition itself just records it.
+      return { route: 'wrong_number' };
+
+    case 'replied':
+      // 'Replied' is a WhatsApp-inbound concept handled by the webhook classifier;
+      // as a call disposition it is a no-op.
+      return { route: 'noop', outcome };
+
+    default:
+      return { route: 'noop', outcome };
+  }
+};

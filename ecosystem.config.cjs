@@ -38,6 +38,10 @@ module.exports = {
       env: {
         NODE_ENV: 'production',
         PORT: 4901,
+        // DS.5 — pin the process clock to IST so cron slots, skip-Sunday logic and
+        // the istClock helper resolve to Asia/Kolkata regardless of host timezone.
+        // India has no DST, so this is stable year-round.
+        TZ: 'Asia/Kolkata',
       },
 
       error_file: './logs/telecaller-err.log',

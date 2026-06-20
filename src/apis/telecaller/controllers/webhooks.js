@@ -8,9 +8,43 @@
 //      — On "delivered" for quotation messages: creates follow-up tasks (SOP §6)
 //   2. Inbound replies to recovery/drip messages
 
+import crypto from 'crypto';
+
 import { followUpQueue, safeAdd } from '../../../queues/index.js';
 
 const VERIFY_TOKEN = process.env.WHATSAPP_VERIFY_TOKEN;
+// Meta App Secret — used to verify X-Hub-Signature-256 on inbound webhook POSTs.
+const APP_SECRET = process.env.WHATSAPP_APP_SECRET;
+
+// DS.3 — verify the webhook payload really came from Meta. The endpoint is public
+// (no auth), so without this a forged POST could mutate quotations.status, create
+// follow-ups and exit drips. Meta signs the raw body as
+// `sha256=<HMAC-SHA256(appSecret, rawBody)>` in the X-Hub-Signature-256 header.
+//
+// Fail-CLOSED once WHATSAPP_APP_SECRET is set (bad/missing signature → 401).
+// Fail-OPEN (warn only) while the secret is unset, so the webhook keeps working
+// before the secret is deployed — the check "arms" itself the moment the env var
+// lands on the server.
+export const verifyWhatsappSignature = (req, res, next) => {
+  if (!APP_SECRET) {
+    console.warn('[whatsapp-webhook] WHATSAPP_APP_SECRET not set — signature check DISABLED (webhook is UNAUTHENTICATED)');
+    return next();
+  }
+  const signature = req.get('x-hub-signature-256') || '';
+  const raw = req.rawBody;
+  if (!raw || !raw.length || !signature.startsWith('sha256=')) {
+    console.warn('[whatsapp-webhook] Rejected: missing raw body or X-Hub-Signature-256 header');
+    return res.sendStatus(401);
+  }
+  const expected = 'sha256=' + crypto.createHmac('sha256', APP_SECRET).update(raw).digest('hex');
+  const sig = Buffer.from(signature);
+  const exp = Buffer.from(expected);
+  if (sig.length !== exp.length || !crypto.timingSafeEqual(sig, exp)) {
+    console.warn('[whatsapp-webhook] Rejected: X-Hub-Signature-256 mismatch');
+    return res.sendStatus(401);
+  }
+  return next();
+};
 
 // Follow-up schedule: T+1, T+3, T+7, T+14 days after delivery (SOP §6)
 const FOLLOW_UP_DAYS = [1, 3, 7, 14];
@@ -183,6 +217,24 @@ async function createFollowUpsOnDelivery(pool, waMessageId) {
   console.log(`[whatsapp-webhook] Created ${FOLLOW_UP_DAYS.length} follow-ups for quotation ${quotationId} (delivered)`);
 }
 
+// DS.4 — pull the human-readable text out of any inbound message shape (plain
+// text, a tappable button, or an interactive reply) so we can spot an opt-out.
+const extractInboundText = (message) =>
+  message?.text?.body
+  || message?.button?.text
+  || message?.interactive?.button_reply?.title
+  || message?.interactive?.list_reply?.title
+  || '';
+
+// Conservative exact-match opt-out set (avoids archiving "please don't stop the
+// updates"). Covers Meta's "Stop promotions" marketing-opt-out button too.
+const STOP_KEYWORDS = new Set([
+  'stop', 'unsubscribe', 'cancel', 'optout', 'opt out', 'opt-out',
+  'stop promotions', 'no more messages', 'remove me',
+]);
+const isStopMessage = (message) =>
+  STOP_KEYWORDS.has(extractInboundText(message).trim().toLowerCase().replace(/\s+/g, ' '));
+
 async function handleInboundMessage(pool, message) {
   const from = message.from; // phone number
   if (!from) return;
@@ -205,6 +257,31 @@ async function handleInboundMessage(pool, message) {
 
   const { opportunity_doc_entry: oppId, message_type: msgType } = recent;
   console.log(`[whatsapp-webhook] Reply from ${from} for lead ${oppId} (${msgType})`);
+
+  // DS.4 — opt-out wins over everything and must run BEFORE the drip/recovery
+  // branches. A "STOP" suppresses future messaging and archives the lead; the old
+  // code's drip branch would otherwise mark it 'exited_replied' (an engaged
+  // signal — the wrong terminal).
+  if (isStopMessage(message)) {
+    await promiseQuery(
+      pool,
+      `UPDATE lead_extensions
+          SET whatsapp_opted_out = TRUE, whatsapp_opted_out_at = NOW(),
+              dormant_since = COALESCE(dormant_since, NOW()),
+              archive_reason = 'Opted out of WhatsApp (STOP)'
+        WHERE opportunity_doc_entry = ?`,
+      [oppId],
+    );
+    await promiseQuery(
+      pool,
+      `UPDATE drip_sequence_state
+          SET status = 'exited_manual', exited_at = NOW(), exit_reason = 'opted_out (STOP)'
+        WHERE opportunity_doc_entry = ? AND status = 'active'`,
+      [oppId],
+    );
+    console.log(`[whatsapp-webhook] STOP from ${from}: opted out + archived lead ${oppId}`);
+    return;
+  }
 
   if (msgType === 'recovery') {
     // Reply to recovery → clear dormancy potential, re-open for contact

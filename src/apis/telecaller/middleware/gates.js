@@ -33,7 +33,10 @@ export const phoneVerifiedGate = (req, res, next) => {
 };
 
 // ── Qualification Gate (SOP §2 + §3) ───────────────────────────────────
-// All 6 fields must be present for ANY stage move, not just physical meeting.
+// All required fields must be present for ANY stage move, not just physical
+// meeting. `timeline` is required too (P1.4): the drip track is derived from it,
+// so a lead with timeline=NULL would resolve to an undefined track and 422 at
+// drip entry — block it at the gate instead.
 const REQUIRED_QUAL_FIELDS = [
   'decision_maker',
   'dentist_type',
@@ -41,6 +44,7 @@ const REQUIRED_QUAL_FIELDS = [
   'budget_range',
   'funding_method',
   'competitor_evaluated',
+  'timeline',
 ];
 
 export const qualificationGate = (req, res, next) => {

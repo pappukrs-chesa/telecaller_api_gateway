@@ -14,7 +14,7 @@ import { dirname, join, resolve } from 'path';
 import mysqlMiddleware, { databases } from './middleware/mysqlMiddleware.js';
 import telecallerRouter from './apis/telecaller/routes/index.js';
 // Redis + BullMQ — optional. Boots gracefully if Redis is unavailable.
-import redis, { whenRedisReady } from './config/redis.js';
+import redis, { whenRedisReady, isRedisReady } from './config/redis.js';
 import { startWorkers } from './queues/index.js';
 
 const app = express();
@@ -56,7 +56,13 @@ app.get('/health', (req, res) => {
   res.status(200).json({ status: 'ok', timestamp: Date.now() });
 });
 
-app.use(express.json({ limit: '5mb' }));
+// DS.3 — stash the raw request body so the WhatsApp webhook can verify Meta's
+// X-Hub-Signature-256 (an HMAC over the exact bytes). express.json() otherwise
+// consumes the stream, leaving no raw body to hash.
+app.use(express.json({
+  limit: '5mb',
+  verify: (req, _res, buf) => { req.rawBody = buf; },
+}));
 app.use(mysqlMiddleware);
 
 // Serve uploaded files (payment proofs etc.)
@@ -86,4 +92,29 @@ app.listen(PORT, async () => {
   console.log(`Redis: ${redisReady ? 'connected' : 'not available (queues disabled)'}`);
   // Start BullMQ workers (drip, SLA checker, etc.) — no-op if Redis unavailable.
   await startWorkers();
+
+  // DS.6 — make a Redis outage loud. When Redis is down the workers silently
+  // no-op, so leads stall mid-track with no error. Core CRM + the call worklist
+  // are pure-MySQL and keep working; only background automation pauses.
+  if (!redisReady) {
+    console.warn(
+      '\n[ALERT] Redis is DOWN — background automation is PAUSED:\n' +
+      '        drip sends, SLA timers, follow-ups, idle/reactivation scans, SAP-ingest, notifications.\n' +
+      '        Core CRM, the call worklist and SAP flows are unaffected (pure-MySQL).\n' +
+      '        Start Redis and restart this process to resume automation.\n',
+    );
+  }
+  // Heartbeat — surface a Redis state change that happens AFTER boot. Logs only
+  // on transition (up→down / down→up) so steady state stays quiet. Unref'd so it
+  // never keeps the process alive on its own.
+  let lastRedisUp = redisReady;
+  const heartbeat = setInterval(() => {
+    const up = isRedisReady();
+    if (up !== lastRedisUp) {
+      if (up) console.log('[redis-heartbeat] Redis recovered — background automation resuming');
+      else console.warn('[redis-heartbeat] Redis went DOWN — background automation paused (CRM + call worklist still up)');
+      lastRedisUp = up;
+    }
+  }, 5 * 60 * 1000);
+  if (heartbeat.unref) heartbeat.unref();
 });

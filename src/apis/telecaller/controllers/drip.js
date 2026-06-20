@@ -8,6 +8,7 @@
 // status = 'active', calls the WhatsApp client, then advances the index.
 
 import { pushStageToSap } from '../../../utils/sapStageSync.js';
+import { withTransaction } from '../../../utils/withTransaction.js';
 
 const promiseQuery = (pool, sql, params = []) =>
   new Promise((resolve, reject) => {
@@ -31,13 +32,48 @@ export const TRACK_CADENCE_DAYS = {
 // resolved to undefined and enterDrip 422'd; only '1_month' ever worked. Both the
 // plural column values and the singular track names are accepted, so a bucket
 // from the DB or an explicit `track` from a caller both resolve.
-const TIMELINE_TO_TRACK = {
+export const TIMELINE_TO_TRACK = {
   '1_month':       '1_month',
   '3_months':      '3_month',
   '6_plus_months': '6_plus_month',
   // singular track names accepted too (explicit `track` / legacy callers)
   '3_month':       '3_month',
   '6_plus_month':  '6_plus_month',
+};
+
+// Internal, transaction-aware drip entry used by BOTH the HTTP enterDrip handler
+// and the outcome dispatcher (routeOutcome). The HTTP qualificationGate does not
+// protect internal callers, so this re-asserts the track is valid before the
+// upsert. `originOutcome` records WHY the lead entered (engaged_not_ready /
+// callback_exhausted / requalification) for per-entry content + audit (P1.1).
+// Re-entry on the same lead resets the index (P3.5 will add a history snapshot).
+// `tx` is a withTransaction handle (`tx.query(sql, params) -> rows`).
+export const enterDripForLead = async (tx, oppId, track, originOutcome = null) => {
+  if (!track || !TRACK_CADENCE_DAYS[track]) {
+    const err = new Error(`Invalid drip track "${track}" for lead ${oppId}`);
+    err.code = 'INVALID_TRACK';
+    throw err;
+  }
+  await tx.query(
+    `INSERT INTO drip_sequence_state
+       (opportunity_doc_entry, track, origin_outcome, current_message_index, next_message_at, status, send_attempts)
+     VALUES (?, ?, ?, 0, NOW(), 'active', 0)
+     ON DUPLICATE KEY UPDATE
+       track = VALUES(track),
+       origin_outcome = VALUES(origin_outcome),
+       current_message_index = 0,
+       next_message_at = NOW(),
+       status = 'active',
+       exited_at = NULL,
+       exit_reason = NULL,
+       send_attempts = 0`,
+    [oppId, track, originOutcome],
+  );
+  await tx.query(
+    `UPDATE lead_extensions SET first_call_route = 'drip_info' WHERE opportunity_doc_entry = ?`,
+    [oppId],
+  );
+  return { track, originOutcome };
 };
 
 export const enterDrip = async (req, res) => {
@@ -57,29 +93,11 @@ export const enterDrip = async (req, res) => {
   }
 
   try {
-    // Upsert — re-entry on the same lead resets the index.
-    await promiseQuery(
-      req.db.telecaller,
-      `INSERT INTO drip_sequence_state
-         (opportunity_doc_entry, track, current_message_index, next_message_at, status)
-       VALUES (?, ?, 0, NOW(), 'active')
-       ON DUPLICATE KEY UPDATE
-         track = VALUES(track),
-         current_message_index = 0,
-         next_message_at = NOW(),
-         status = 'active',
-         exited_at = NULL,
-         exit_reason = NULL`,
-      [oppId, track],
-    );
+    // Manual enter has no originating outcome. Atomic via withTransaction.
+    await withTransaction(req.db.telecaller, (tx) => enterDripForLead(tx, oppId, track, null));
 
-    await promiseQuery(
-      req.db.telecaller,
-      `UPDATE lead_extensions SET first_call_route = 'drip_info' WHERE opportunity_doc_entry = ?`,
-      [oppId],
-    );
-
-    // Push drip state to SAP U_CrmStage (non-blocking; no StageKey change — stage column unchanged)
+    // Push drip state to SAP U_CrmStage AFTER commit (non-blocking; never inside
+    // the transaction — it's a network call).
     pushStageToSap(oppId, 'six_month_funnel');
 
     res.status(201).json({

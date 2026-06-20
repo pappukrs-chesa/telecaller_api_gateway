@@ -17,10 +17,16 @@ import { getActiveSalesEmployees, getIndiaStates } from './sapRefs.js';
 import { syncUdfsToSap } from '../../../utils/sapUdfSync.js';
 import { pushStageToSap } from '../../../utils/sapStageSync.js';
 import { enumValidationError } from '../../../utils/dbErrors.js';
+import { withTransaction } from '../../../utils/withTransaction.js';
+import { seedFirstContact } from './firstContact.js';
 
 const BASE_URL = process.env.BASE_URL;
 const TEST_MODE = process.env.TEST_MODE === 'true';
 const TEST_TAG = process.env.TEST_TAG || '[TELECALLER-TEST]';
+// First-contact automation gated OFF by default. When on, confirming a lead's
+// phone starts its automated FIRST CONTACT campaign (the worker schedules the
+// touches). Off → no behaviour change.
+const FIRST_CONTACT_AUTOMATION = process.env.FIRST_CONTACT_AUTOMATION === 'true';
 
 // Ashva-specific BP creation constants. Lifted from chesa_api_gateway's
 // AddNewBP.js — the only place in the main repo with the up-to-date Ashva
@@ -477,6 +483,15 @@ export const verifyPhone = async (req, res) => {
     );
     if (!result.affectedRows) {
       return res.status(404).json({ success: false, message: 'Lead not found' });
+    }
+    // P2.3 — phone confirmed → kick off the automated first-contact campaign.
+    // Best-effort + idempotent: a seeding hiccup must never fail the verify.
+    if (FIRST_CONTACT_AUTOMATION) {
+      try {
+        await withTransaction(req.db.telecaller, (tx) => seedFirstContact(tx, oppId));
+      } catch (e) {
+        console.warn('[first-contact] seed skipped:', e.message);
+      }
     }
     res.json({ success: true, message: 'Phone verified', data: { opportunityDocEntry: oppId } });
   } catch (err) {

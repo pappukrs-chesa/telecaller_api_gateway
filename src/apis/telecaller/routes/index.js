@@ -25,7 +25,7 @@ import {
 } from '../controllers/queues.js';
 import { getLeadDetail } from '../controllers/leadDetail.js';
 import { listEmployees, listItems, listSources, listStates } from '../controllers/sapRefs.js';
-import { whatsappWebhookVerify, whatsappWebhookHandler } from '../controllers/webhooks.js';
+import { whatsappWebhookVerify, whatsappWebhookHandler, verifyWhatsappSignature } from '../controllers/webhooks.js';
 import {
   createQuotation, getQuotation, updateQuotation,
   getLeadQuotations, getQuotationVersions, syncQuotationToSap,
@@ -47,9 +47,10 @@ const router = express.Router();
 router.post('/login', login);
 router.get('/ping', (req, res) => res.json({ ok: true, module: 'telecaller' }));
 
-// WhatsApp webhook (public — Meta verifies with a GET, sends events with POST)
+// WhatsApp webhook (public — Meta verifies with a GET, sends events with POST).
+// The POST is signature-verified (DS.3) before the handler runs.
 router.get('/webhooks/whatsapp', whatsappWebhookVerify);
-router.post('/webhooks/whatsapp', whatsappWebhookHandler);
+router.post('/webhooks/whatsapp', verifyWhatsappSignature, whatsappWebhookHandler);
 
 // ── Authenticated ───────────────────────────────────────────────────────
 router.use(telecallerAuth);

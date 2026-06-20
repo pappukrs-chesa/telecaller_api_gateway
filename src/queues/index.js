@@ -21,6 +21,7 @@ export const idleScannerQueue = new Queue('idle-lead-scanner', redisConfig);
 export const reactivationScannerQueue = new Queue('reactivation-scanner', redisConfig);
 export const notificationQueue = new Queue('notifications', redisConfig);
 export const sapIngestQueue = new Queue('sap-lead-ingest', redisConfig);
+export const firstContactQueue = new Queue('first-contact', redisConfig);
 
 /**
  * Safe job enqueue — only adds if Redis is ready.
@@ -113,7 +114,16 @@ export async function startWorkers() {
       removeOnFail: 10,
     });
 
-    console.log('[Queue] Workers started: drip-messages (every 5m), sla-alerts (every 2m), followup-tasks, idle-scanner (daily), reactivation-scanner (daily), notifications, sap-lead-ingest (daily 06:00)');
+    // First-contact campaign worker — runs every 5 minutes
+    const { default: processFirstContact } = await import('./processors/firstContact.processor.js');
+    new Worker('first-contact', processFirstContact, redisConfig.connection ? redisConfig : { connection: redisConfig.connection });
+    await firstContactQueue.add('first-contact-scan', {}, {
+      repeat: { every: 5 * 60 * 1000 },
+      removeOnComplete: 100,
+      removeOnFail: 50,
+    });
+
+    console.log('[Queue] Workers started: drip-messages (every 5m), sla-alerts (every 2m), followup-tasks, idle-scanner (daily), reactivation-scanner (daily), notifications, sap-lead-ingest (daily 06:00), first-contact (every 5m)');
   } catch (err) {
     console.error('[Queue] Failed to start workers:', err.message);
   }

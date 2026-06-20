@@ -12,6 +12,10 @@ const baseConfig = {
   connectTimeout: 60000,
   enableKeepAlive: true,
   keepAliveInitialDelay: 30000,
+  // DS.5 — pin the driver to IST so DATETIME values round-trip consistently with
+  // the process clock (TZ=Asia/Kolkata) and the istClock helper. India has no DST,
+  // so the fixed +05:30 offset is exact year-round.
+  timezone: '+05:30',
 };
 
 // Telecaller has its own schema (telecaller_crm) for the new tables. We also

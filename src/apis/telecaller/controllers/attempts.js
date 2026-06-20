@@ -6,6 +6,14 @@
 import { enumValidationError } from '../../../utils/dbErrors.js';
 import { pushAttemptActivity } from '../../../utils/sapActivitySync.js';
 import { callLogState, validateChain } from '../../../utils/callLogState.js';
+import { withTransaction } from '../../../utils/withTransaction.js';
+import { routeOutcome, NOT_INTERESTED_REASONS } from './routeOutcome.js';
+
+// Outcome→route dispatcher is gated OFF by default. It requires new request
+// fields (ready_now, not_interested_reason, callback_at) the frontend doesn't
+// send yet (Phase 6), so it stays inert — logAttempt behaves exactly as before —
+// until ROUTE_OUTCOMES=true is set on the server.
+const ROUTE_OUTCOMES = process.env.ROUTE_OUTCOMES === 'true';
 
 const promiseQuery = (pool, sql, params = []) =>
   new Promise((resolve, reject) => {
@@ -18,7 +26,7 @@ const VALID_ATTEMPT_TYPES = ['call', 'whatsapp_recovery', 'retry_call'];
 
 export const logAttempt = async (req, res) => {
   const oppId = Number(req.params.id);
-  const { outcome, notes, attempt_type } = req.body || {};
+  const { outcome, notes, attempt_type, ready_now, not_interested_reason, callback_at } = req.body || {};
 
   if (!Number.isInteger(oppId)) {
     return res.status(400).json({ success: false, message: 'Invalid lead id' });
@@ -37,6 +45,15 @@ export const logAttempt = async (req, res) => {
     return res.status(422).json({
       success: false, error: 'invalid_field_value',
       message: `Invalid attempt_type "${attempt_type}". Expected one of: ${VALID_ATTEMPT_TYPES.join(', ')}`,
+    });
+  }
+
+  // When routing is enabled, not_interested must carry a reason (drives the 3-way
+  // split). Validate early for a clean 422 before we open a transaction.
+  if (ROUTE_OUTCOMES && outcome === 'not_interested' && !NOT_INTERESTED_REASONS.includes(not_interested_reason)) {
+    return res.status(422).json({
+      success: false, error: 'reason_required',
+      message: 'not_interested_reason is required (genuine_no | timing_budget | already_purchased)',
     });
   }
 
@@ -78,13 +95,47 @@ export const logAttempt = async (req, res) => {
     const attemptNumber = isCallType ? nextNumber : 0;
 
     const attemptedBy = req.user?.username || 'unknown';
-    const insertResult = await promiseQuery(
-      req.db.telecaller,
-      `INSERT INTO lead_attempts
-         (opportunity_doc_entry, attempt_type, attempt_number, outcome, attempted_by, notes)
-       VALUES (?, ?, ?, ?, ?, ?)`,
-      [oppId, type, attemptNumber, outcome, attemptedBy, notes || null],
-    );
+
+    // Insert the attempt and (when routing is enabled) dispatch the lead in ONE
+    // transaction, so a routing failure can never leave a half-moved lead. With
+    // ROUTE_OUTCOMES off this is just a single-statement transaction and the
+    // not_interested_reason column stays NULL — behaviour identical to before.
+    let insertId;
+    let routeResult = null;
+    try {
+      await withTransaction(req.db.telecaller, async (tx) => {
+        const ins = await tx.query(
+          `INSERT INTO lead_attempts
+             (opportunity_doc_entry, attempt_type, attempt_number, outcome, not_interested_reason, attempted_by, notes)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          [
+            oppId, type, attemptNumber, outcome,
+            ROUTE_OUTCOMES && outcome === 'not_interested' ? not_interested_reason : null,
+            attemptedBy, notes || null,
+          ],
+        );
+        insertId = ins.insertId;
+        if (ROUTE_OUTCOMES) {
+          routeResult = await routeOutcome(tx, {
+            oppId, outcome, attemptNumber: nextNumber,
+            readyNow: !!ready_now,
+            notInterestedReason: not_interested_reason || null,
+            callbackAt: callback_at || null,
+          });
+        }
+      });
+    } catch (err) {
+      if (err.code === 'NO_TIMELINE') {
+        return res.status(422).json({
+          success: false, error: 'timeline_required',
+          message: 'Capture the lead timeline (qualification) before routing this outcome.',
+        });
+      }
+      if (err.code === 'REASON_REQUIRED') {
+        return res.status(422).json({ success: false, error: 'reason_required', message: err.message });
+      }
+      throw err; // handled by the outer catch (enum/500)
+    }
 
     // Mirror the call into SAP as a Phone Call Activity on the opportunity.
     // Fire-and-forget: a flaky SAP/Ashva login must never block the committed
@@ -98,7 +149,7 @@ export const logAttempt = async (req, res) => {
       );
       pushAttemptActivity({
         db: req.db.telecaller,
-        attemptId: insertResult.insertId,
+        attemptId: insertId,
         oppId,
         cardCode: ext[0]?.customer_card_code,
         attemptNumber,
@@ -115,7 +166,7 @@ export const logAttempt = async (req, res) => {
     res.status(201).json({
       success: true,
       message: 'Attempt logged',
-      data: { attemptNumber: isCallType ? nextNumber : null, triggerRecovery },
+      data: { attemptNumber: isCallType ? nextNumber : null, triggerRecovery, route: routeResult?.route ?? null },
     });
   } catch (err) {
     if (enumValidationError(res, err)) return;

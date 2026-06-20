@@ -46,6 +46,7 @@ export default async function processDripMessages(job) {
      WHERE d.status = 'active' AND d.next_message_at <= NOW()
        AND le.stage NOT IN ('closed_won','closed_lost','won','lost','dormant','archived')
        AND le.dormant_since IS NULL
+       AND COALESCE(le.whatsapp_opted_out, 0) = 0
      ORDER BY d.next_message_at ASC
      LIMIT 50`,
   );
