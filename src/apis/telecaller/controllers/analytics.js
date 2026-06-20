@@ -1,9 +1,14 @@
 // Dashboard analytics — Phase 7 (Home Dashboard real data).
 //
 // GET /api/telecaller/analytics/dashboard — aggregated KPIs + chart data
+// GET /api/telecaller/analytics/flow-oversight — manager flow-oversight (P7.3/P7.4/P7.5)
+// GET /api/telecaller/reports/reconciliation — live orphan list (P7.1)
 //
 // Manager / admin roles see team-wide data (no user filter) plus a
 // per-telecaller breakdown.  Telecallers see only their own data.
+
+import { getLatestTick } from '../../../utils/engineMetrics.js';
+import { findOrphans } from '../../../queues/processors/reconciliation.processor.js';
 
 const promiseQuery = (pool, sql, params = []) =>
   new Promise((resolve, reject) => {
@@ -240,6 +245,125 @@ export const getDashboardAnalytics = async (req, res) => {
     res.json({ success: true, data: payload });
   } catch (err) {
     console.error('getDashboardAnalytics error:', err.message);
+    res.status(500).json({ success: false, message: err.message });
+  }
+};
+
+// P7.3/P7.4/P7.5 — manager flow-oversight. Team-wide aggregations across every branch and
+// end-state of the lead journey: disposition distribution, callback exhaustion, first-contact
+// health, inbound-by-intent + opt-out, archived/re-qual volume, nudge health, drip state, the
+// unmatched-inbound list, and live engine health (last drip tick + last reconciliation).
+// Route-gated to manager/admin (requireRole) — this is team-wide data with no owner filter.
+export const getFlowOversight = async (req, res) => {
+  const db = req.db.telecaller;
+  try {
+    const [
+      dispositions, callbacks, firstContact, inboundIntent, inboundTotals,
+      endStates, nudges, drip, unmatchedInbound, leadTotal,
+    ] = await Promise.all([
+      // Disposition distribution over the last 30 days (all 6 outcomes)
+      promiseQuery(db, `SELECT outcome, COUNT(*) AS count FROM lead_attempts
+                        WHERE attempted_at >= DATE_SUB(NOW(), INTERVAL 30 DAY) GROUP BY outcome`),
+      // Callback exhaustion — pending callbacks + those at the retry cap
+      promiseQuery(db, `SELECT
+                          SUM(callback_at IS NOT NULL) AS pending,
+                          SUM(callback_retry_count >= 2) AS exhausted
+                        FROM lead_extensions`),
+      // First-contact campaign health
+      promiseQuery(db, `SELECT status, COUNT(*) AS count FROM first_contact_state GROUP BY status`),
+      // Inbound by classifier intent (last 30 days)
+      promiseQuery(db, `SELECT intent, COUNT(*) AS count FROM whatsapp_inbound
+                        WHERE received_at >= DATE_SUB(NOW(), INTERVAL 30 DAY) GROUP BY intent`),
+      promiseQuery(db, `SELECT COUNT(*) AS total, SUM(matched = 1) AS matched, SUM(matched = 0) AS unmatched
+                        FROM whatsapp_inbound WHERE received_at >= DATE_SUB(NOW(), INTERVAL 30 DAY)`),
+      // End-state volumes
+      promiseQuery(db, `SELECT
+                          SUM(stage = 'archived') AS archived,
+                          SUM(dormant_since IS NOT NULL) AS dormant,
+                          SUM(COALESCE(requalify_pending,0) = 1) AS requal_pending,
+                          SUM(COALESCE(whatsapp_opted_out,0) = 1) AS opted_out
+                        FROM lead_extensions`),
+      // Call-nudge health (pending + overdue)
+      promiseQuery(db, `SELECT
+                          SUM(status = 'pending') AS pending,
+                          SUM(status = 'pending' AND scheduled_at < NOW()) AS overdue
+                        FROM call_nudges`),
+      // Drip state
+      promiseQuery(db, `SELECT
+                          SUM(status = 'active') AS active,
+                          SUM(status = 'exited_manual') AS parked
+                        FROM drip_sequence_state`),
+      // Unmatched-inbound list (P7.4) — uses idx_unmatched(matched, received_at)
+      promiseQuery(db, `SELECT id, from_phone, body, intent, received_at FROM whatsapp_inbound
+                        WHERE matched = 0 ORDER BY received_at DESC LIMIT 20`),
+      promiseQuery(db, `SELECT COUNT(*) AS total FROM lead_extensions`),
+    ]);
+
+    const dripTick = await getLatestTick(db, 'drip').catch(() => null);
+    const reconTick = await getLatestTick(db, 'reconciliation').catch(() => null);
+    const staleMin = (t) => (t?.ran_at ? Math.round((Date.now() - new Date(t.ran_at).getTime()) / 60000) : null);
+
+    const fcMap = {}; for (const r of firstContact) fcMap[r.status] = Number(r.count);
+    const inMap = {}; for (const r of inboundIntent) inMap[r.intent || 'unknown'] = Number(r.count);
+    const cb = callbacks[0] || {}, es = endStates[0] || {}, nd = nudges[0] || {}, dr = drip[0] || {}, it = inboundTotals[0] || {};
+
+    res.json({
+      success: true,
+      data: {
+        dispositions: dispositions.map(r => ({ outcome: r.outcome, count: Number(r.count) })),
+        callbacks: { pending: Number(cb.pending || 0), exhausted: Number(cb.exhausted || 0) },
+        firstContact: {
+          active: fcMap.active || 0, reached: fcMap.reached || 0,
+          exhausted: fcMap.exhausted || 0, cancelled: fcMap.cancelled || 0,
+        },
+        inbound: {
+          byIntent: { stop: inMap.stop || 0, meeting: inMap.meeting || 0, zoom: inMap.zoom || 0, vague: inMap.vague || 0 },
+          total: Number(it.total || 0), matched: Number(it.matched || 0), unmatched: Number(it.unmatched || 0),
+        },
+        endStates: {
+          archived: Number(es.archived || 0), dormant: Number(es.dormant || 0),
+          requalPending: Number(es.requal_pending || 0), optedOut: Number(es.opted_out || 0),
+          totalLeads: Number(leadTotal[0]?.total || 0),
+        },
+        nudges: { pending: Number(nd.pending || 0), overdue: Number(nd.overdue || 0) },
+        drip: { active: Number(dr.active || 0), parked: Number(dr.parked || 0) },
+        unmatchedInbound: unmatchedInbound.map(r => ({
+          id: r.id, fromPhone: r.from_phone, body: r.body, intent: r.intent, receivedAt: r.received_at,
+        })),
+        engine: {
+          drip: dripTick ? {
+            ranAt: dripTick.ran_at, processed: Number(dripTick.processed), sent: Number(dripTick.sent),
+            parked: Number(dripTick.parked), staleMinutes: staleMin(dripTick),
+          } : null,
+          reconciliation: reconTick ? {
+            ranAt: reconTick.ran_at, orphans: Number(reconTick.processed), staleMinutes: staleMin(reconTick),
+          } : null,
+        },
+      },
+    });
+  } catch (err) {
+    console.error('getFlowOversight error:', err.message);
+    res.status(500).json({ success: false, message: err.message });
+  }
+};
+
+// P7.1 — live orphan reconciliation report (on-demand). Reuses the exact orphan
+// predicate the daily scanner uses (findOrphans). Route-gated to manager/admin.
+export const getReconciliation = async (req, res) => {
+  try {
+    const orphans = await findOrphans(req.db.telecaller, 200);
+    res.json({
+      success: true,
+      data: {
+        count: orphans.length,
+        orphans: orphans.map(o => ({
+          id: o.id, name: o.customer_name || `Lead #${o.id}`,
+          assignedTo: o.assigned_to, stage: o.stage, updatedAt: o.updated_at,
+        })),
+      },
+    });
+  } catch (err) {
+    console.error('getReconciliation error:', err.message);
     res.status(500).json({ success: false, message: err.message });
   }
 };

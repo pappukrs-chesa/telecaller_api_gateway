@@ -38,7 +38,7 @@ import {
 } from '../controllers/discountApproval.js';
 import { closeLead, getClosureRecord } from '../controllers/closure.js';
 import { handoverToSales, getSalesPipeline, listSalesUsers } from '../controllers/handover.js';
-import { getDashboardAnalytics } from '../controllers/analytics.js';
+import { getDashboardAnalytics, getFlowOversight, getReconciliation } from '../controllers/analytics.js';
 import { getNotifications, getUnreadCount, markRead, markAllRead } from '../controllers/notifications.js';
 
 const router = express.Router();
@@ -163,6 +163,9 @@ router.get('/sap/states', checkSession(TELECALLER_SAP_DB), listStates);
 
 // Analytics (Phase 7)
 router.get('/analytics/dashboard', getDashboardAnalytics);
+// Manager flow-oversight + on-demand orphan reconciliation — manager/admin only (P7.1/P7.3).
+router.get('/analytics/flow-oversight', requireRole('manager', 'admin'), getFlowOversight);
+router.get('/reports/reconciliation', requireRole('manager', 'admin'), getReconciliation);
 
 // Notifications (Phase 7)
 router.get('/notifications', getNotifications);

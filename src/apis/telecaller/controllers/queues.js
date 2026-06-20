@@ -354,6 +354,36 @@ export const getQueueCounts = async (req, res) => {
       [owner],
     );
 
+    // P7.6 — badge counts for the four Phase-6 views (archived / requalification /
+    // calls-due / re-touch). Each mirrors the owner-scoping of its list query.
+    const [archived] = await promiseQuery(
+      req.db.telecaller,
+      `SELECT COUNT(*) AS n FROM lead_extensions
+       WHERE assigned_to = ? AND (stage = 'archived' OR dormant_since IS NOT NULL)`,
+      [owner],
+    );
+    const [requalification] = await promiseQuery(
+      req.db.telecaller,
+      `SELECT COUNT(*) AS n FROM lead_extensions
+       WHERE requalify_pending = TRUE AND assigned_to = ?`,
+      [owner],
+    );
+    const [callsDue] = await promiseQuery(
+      req.db.telecaller,
+      `SELECT COUNT(*) AS n FROM call_nudges cn
+       JOIN lead_extensions le ON le.opportunity_doc_entry = cn.opportunity_doc_entry
+       WHERE cn.status = 'pending' AND COALESCE(cn.assigned_to, le.assigned_to) = ?
+         AND le.dormant_since IS NULL`,
+      [owner],
+    );
+    const [reTouch] = await promiseQuery(
+      req.db.telecaller,
+      `SELECT COUNT(*) AS n FROM lead_extensions
+       WHERE assigned_to = ? AND reactivate_by IS NOT NULL
+         AND archive_reason LIKE '%24-month re-touch%'`,
+      [owner],
+    );
+
     res.json({
       success: true,
       data: {
@@ -364,6 +394,10 @@ export const getQueueCounts = async (req, res) => {
         idle: idle.n,
         reactivation: reactivation.n,
         sixMonth: sixMonth.n,
+        archived: archived.n,
+        requalification: requalification.n,
+        callsDue: callsDue.n,
+        reTouch: reTouch.n,
       },
     });
   } catch (err) {

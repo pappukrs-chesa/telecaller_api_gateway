@@ -7,6 +7,7 @@
 
 import { Queue, Worker } from 'bullmq';
 import { getRedisConfig, isRedisReady } from '../config/redis.js';
+import { recordTick } from '../utils/engineMetrics.js';
 
 const redisConfig = getRedisConfig();
 
@@ -24,6 +25,7 @@ export const sapIngestQueue = new Queue('sap-lead-ingest', redisConfig);
 export const firstContactQueue = new Queue('first-contact', redisConfig);
 export const wrongNumberQueue = new Queue('wrong-number-timeout', redisConfig);
 export const retouchQueue = new Queue('retouch', redisConfig);
+export const reconciliationQueue = new Queue('reconciliation', redisConfig);
 
 /**
  * Safe job enqueue — only adds if Redis is ready.
@@ -56,8 +58,11 @@ export async function startWorkers() {
     const { default: processDripMessages } = await import('./processors/dripEngine.processor.js');
     const { default: processSlaChecks } = await import('./processors/slaMeeting.processor.js');
 
-    // Drip engine — runs every 5 minutes
-    new Worker('drip-messages', processDripMessages, redisConfig.connection ? redisConfig : { connection: redisConfig.connection });
+    // Drip engine — runs every 5 minutes. P7.2 — persist each tick's
+    // {processed,sent,anchors,completed,parked} to the metrics sink so the
+    // stale-engine alert + flow-oversight view have a readable source.
+    const dripWorker = new Worker('drip-messages', processDripMessages, redisConfig.connection ? redisConfig : { connection: redisConfig.connection });
+    dripWorker.on('completed', (job, result) => recordTick('drip', result));
     await dripQueue.add('drip-scan', {}, {
       repeat: { every: 5 * 60 * 1000 },
       removeOnComplete: 100,
@@ -143,7 +148,16 @@ export async function startWorkers() {
       removeOnFail: 10,
     });
 
-    console.log('[Queue] Workers started: drip-messages (every 5m), sla-alerts (every 2m), followup-tasks, idle-scanner (daily), reactivation-scanner (daily), notifications, sap-lead-ingest (daily 06:00), first-contact (every 5m), wrong-number-timeout (daily), retouch (daily)');
+    // Orphaned-leads reconciliation scanner — runs once daily (P7.1)
+    const { default: processReconciliation } = await import('./processors/reconciliation.processor.js');
+    new Worker('reconciliation', processReconciliation, redisConfig.connection ? redisConfig : { connection: redisConfig.connection });
+    await reconciliationQueue.add('reconciliation-scan', {}, {
+      repeat: { every: 24 * 60 * 60 * 1000 },
+      removeOnComplete: 10,
+      removeOnFail: 10,
+    });
+
+    console.log('[Queue] Workers started: drip-messages (every 5m), sla-alerts (every 2m), followup-tasks, idle-scanner (daily), reactivation-scanner (daily), notifications, sap-lead-ingest (daily 06:00), first-contact (every 5m), wrong-number-timeout (daily), retouch (daily), reconciliation (daily)');
   } catch (err) {
     console.error('[Queue] Failed to start workers:', err.message);
   }

@@ -16,6 +16,7 @@ import telecallerRouter from './apis/telecaller/routes/index.js';
 // Redis + BullMQ — optional. Boots gracefully if Redis is unavailable.
 import redis, { whenRedisReady, isRedisReady } from './config/redis.js';
 import { startWorkers } from './queues/index.js';
+import { getLatestTick } from './utils/engineMetrics.js';
 
 const app = express();
 const PORT = process.env.PORT || 4002;
@@ -107,13 +108,35 @@ app.listen(PORT, async () => {
   // Heartbeat — surface a Redis state change that happens AFTER boot. Logs only
   // on transition (up→down / down→up) so steady state stays quiet. Unref'd so it
   // never keeps the process alive on its own.
+  //
+  // P7.2 — also watch the drip engine for staleness. When Redis is UP the engine
+  // should tick every 5m; if the newest engine_tick_metrics row for 'drip' is older
+  // than STALE_MS the engine has wedged (no error, just stopped) — alert. Skipped
+  // while Redis is down (that outage is already alerted above, and no ticks are
+  // expected). Transition-only so a persistent stall logs once, not every interval.
+  const STALE_MS = 15 * 60 * 1000;
   let lastRedisUp = redisReady;
-  const heartbeat = setInterval(() => {
+  let lastDripStale = false;
+  const heartbeat = setInterval(async () => {
     const up = isRedisReady();
     if (up !== lastRedisUp) {
       if (up) console.log('[redis-heartbeat] Redis recovered — background automation resuming');
       else console.warn('[redis-heartbeat] Redis went DOWN — background automation paused (CRM + call worklist still up)');
       lastRedisUp = up;
+    }
+    if (up) {
+      try {
+        const tick = await getLatestTick(databases.telecaller, 'drip');
+        const ageMs = tick?.ran_at ? Date.now() - new Date(tick.ran_at).getTime() : Infinity;
+        const stale = ageMs > STALE_MS;
+        if (stale && !lastDripStale) {
+          const mins = Number.isFinite(ageMs) ? Math.round(ageMs / 60000) : 'never';
+          console.warn(`[ALERT] drip engine STALE — last tick ${mins} min ago (Redis is up; engine should tick every 5m). Background sends may be stalled.`);
+        } else if (!stale && lastDripStale) {
+          console.log('[engine-heartbeat] drip engine recovered — ticking again');
+        }
+        lastDripStale = stale;
+      } catch { /* metrics table not migrated yet — ignore */ }
     }
   }, 5 * 60 * 1000);
   if (heartbeat.unref) heartbeat.unref();

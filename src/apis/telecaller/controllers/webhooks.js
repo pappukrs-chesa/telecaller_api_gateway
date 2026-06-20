@@ -312,6 +312,12 @@ export async function handleInboundMessage(pool, message) {
     }
     throw err;
   }
+  // P7.4 — one structured, greppable signal per inbound (matched + unmatched) so
+  // inbound-by-intent counters and the unmatched-inbound log have a parseable source
+  // in addition to the durable whatsapp_inbound table. Emitted only after a successful
+  // (non-duplicate) INSERT so Meta redeliveries don't double-count.
+  console.log('[wa-inbound]', JSON.stringify({ evt: 'inbound', intent, matched: oppId != null ? 1 : 0, oppId, from }));
+
   if (oppId == null) {
     console.log(`[whatsapp-webhook] inbound from ${from} unmatched — persisted for reconciliation`);
     return;
@@ -412,6 +418,8 @@ async function routeInbound(pool, oppId, intent, from) {
         .catch((e) => console.warn('[whatsapp-webhook] re-prompt send failed:', e.message));
       console.log(`[whatsapp-webhook] vague reply (${c.n}) — re-prompted lead ${oppId}`);
     } else {
+      // P7.4 — re-prompt cap hit (structured signal for the reliability counter).
+      console.log('[wa-inbound]', JSON.stringify({ evt: 'reprompt_cap_hit', oppId, vagueCount: c.n }));
       await notify(pool, owner, 'whatsapp_unclear',
         `WhatsApp: unclear replies — lead #${oppId}`,
         `Customer ${from} sent ${c.n} unclear replies after re-prompts. Please follow up.`,
