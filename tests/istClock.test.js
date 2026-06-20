@@ -38,12 +38,15 @@ test('SLOTS holds the four named routing slots', () => {
   });
 });
 
-test('HOLIDAYS is an empty Set, so isHoliday is always false', () => {
+test('HOLIDAYS holds the fixed national holidays; isHoliday matches them only', () => {
+  // P9.2 — HOLIDAYS is seeded with India's 3 fixed-date national holidays (2026-2027).
   assert.ok(HOLIDAYS instanceof Set);
-  assert.equal(HOLIDAYS.size, 0);
-  assert.equal(isHoliday(SUNDAY), false);
-  assert.equal(isHoliday(MONDAY), false);
-  assert.equal(isHoliday('2026-01-01T00:00:00Z'), false);
+  assert.ok(HOLIDAYS.has('2026-01-26')); // Republic Day
+  assert.ok(HOLIDAYS.has('2026-08-15')); // Independence Day
+  assert.ok(HOLIDAYS.has('2026-10-02')); // Gandhi Jayanti
+  assert.equal(isHoliday('2026-08-15T06:00:00Z'), true); // 11:30 IST on Independence Day
+  assert.equal(isHoliday(MONDAY), false);                // ordinary Monday
+  assert.equal(isHoliday('2026-07-01T00:00:00Z'), false);
 });
 
 test('toIST pins the moment to +05:30', () => {

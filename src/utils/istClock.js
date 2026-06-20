@@ -22,10 +22,24 @@ export const SLOTS = {
   afternoonCreative: '15:00',
 };
 
-// Public-holiday hook. Empty for now — the spec only skips Sunday. When a holiday
-// calendar is decided (open question), add 'YYYY-MM-DD' dates here (or load them)
-// and isHoliday() will make nextBusinessDay()/nextWorkingSlot() skip them too.
-export const HOLIDAYS = new Set();
+// Public-holiday calendar (P9.2). nextBusinessDay()/nextWorkingSlot() skip these in
+// addition to Sundays, so no automated call/creative ever lands on a holiday.
+//
+// Seeded with India's three NATIONAL fixed-date holidays (same date every year —
+// certain) for 2026-2027. Movable festivals (Diwali, Holi, Eid, regional holidays)
+// and any company-specific closures vary year to year and MUST be added by ops here
+// before each year. Extra dates can also be injected via the HOLIDAY_DATES env var
+// (comma-separated 'YYYY-MM-DD') without a code change.
+const FIXED_NATIONAL_HOLIDAYS = [
+  '2026-01-26', '2026-08-15', '2026-10-02', // Republic Day · Independence Day · Gandhi Jayanti
+  '2027-01-26', '2027-08-15', '2027-10-02',
+];
+const ENV_HOLIDAYS = (process.env.HOLIDAY_DATES || '')
+  .split(',')
+  .map((s) => s.trim())
+  .filter((s) => /^\d{4}-\d{2}-\d{2}$/.test(s));
+
+export const HOLIDAYS = new Set([...FIXED_NATIONAL_HOLIDAYS, ...ENV_HOLIDAYS]);
 
 /** A moment for `input` (default: now) pinned to IST. */
 export const toIST = (input) => moment(input).utcOffset(IST_OFFSET_MINUTES);

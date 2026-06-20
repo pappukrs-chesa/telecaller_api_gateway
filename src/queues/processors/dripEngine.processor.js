@@ -16,6 +16,14 @@ import { nextWorkingSlot } from '../../utils/istClock.js';
 
 const pool = databases.telecaller;
 
+// P9.8 — per-tick scan ceiling. Default 50 (×every-5-min = 14,400/day). Raise via
+// DRIP_SCAN_LIMIT to drain a large backfilled base faster at go-live. Coerced to a
+// bounded positive integer since it is interpolated into the LIMIT clause.
+const DRIP_SCAN_LIMIT = (() => {
+  const n = parseInt(process.env.DRIP_SCAN_LIMIT, 10);
+  return Number.isFinite(n) && n > 0 && n <= 5000 ? n : 50;
+})();
+
 const promiseQuery = (sql, params = []) =>
   new Promise((resolve, reject) => {
     pool.query(sql, params, (err, rows) => (err ? reject(err) : resolve(rows)));
@@ -53,7 +61,7 @@ export default async function processDripMessages(job) {
        AND le.dormant_since IS NULL
        AND COALESCE(le.whatsapp_opted_out, 0) = 0
      ORDER BY d.next_message_at ASC
-     LIMIT 50`,
+     LIMIT ${DRIP_SCAN_LIMIT}`,
   );
 
   if (!dueRows.length) {

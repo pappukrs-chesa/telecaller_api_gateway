@@ -6,7 +6,10 @@ const baseConfig = {
   host: process.env.DB_HOST,
   user: process.env.DB_USER,
   password: process.env.DB_PASSWORD,
-  connectionLimit: 10,
+  // P9.8 — the drip/first-contact/retouch/reconciliation scanners run serially on one
+  // pm2 fork and share this pool. Default 10; raise via DB_POOL_LIMIT if the backfilled
+  // base needs more headroom under load.
+  connectionLimit: Number(process.env.DB_POOL_LIMIT) || 10,
   queueLimit: 0,
   waitForConnections: true,
   connectTimeout: 60000,
