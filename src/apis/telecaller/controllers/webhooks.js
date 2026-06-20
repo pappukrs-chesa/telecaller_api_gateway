@@ -11,6 +11,8 @@
 import crypto from 'crypto';
 
 import { followUpQueue, safeAdd } from '../../../queues/index.js';
+import { sendWhatsAppTemplate } from '../../../utils/whatsappClient.js';
+import { classifyInbound } from './whatsappClassifier.js';
 
 const VERIFY_TOKEN = process.env.WHATSAPP_VERIFY_TOKEN;
 // Meta App Secret — used to verify X-Hub-Signature-256 on inbound webhook POSTs.
@@ -226,56 +228,88 @@ const extractInboundText = (message) =>
   || message?.interactive?.list_reply?.title
   || '';
 
-// Conservative exact-match opt-out set (avoids archiving "please don't stop the
-// updates"). Covers Meta's "Stop promotions" marketing-opt-out button too.
-const STOP_KEYWORDS = new Set([
-  'stop', 'unsubscribe', 'cancel', 'optout', 'opt out', 'opt-out',
-  'stop promotions', 'no more messages', 'remove me',
-]);
-const isStopMessage = (message) =>
-  STOP_KEYWORDS.has(extractInboundText(message).trim().toLowerCase().replace(/\s+/g, ' '));
+// P4.6 — re-prompt a vague reply at most this many times, then hand to the rep.
+const MAX_INBOUND_REPROMPTS = 2;
+// P4.4/P4.5/P4.6 routing is gated until the server arms it (after the webhook
+// signature is enforced via WHATSAPP_APP_SECRET). STOP opt-out is always honoured.
+const INBOUND_ROUTING = process.env.WHATSAPP_INBOUND_ROUTING === 'true';
 
-async function handleInboundMessage(pool, message) {
+const ownerOf = async (pool, oppId) => {
+  const [r] = await promiseQuery(pool, `SELECT assigned_to FROM lead_extensions WHERE opportunity_doc_entry = ?`, [oppId]);
+  return r?.assigned_to || 'unassigned';
+};
+const notify = (pool, recipient, type, title, body, link) =>
+  promiseQuery(pool, `INSERT INTO notifications (recipient, type, title, body, link) VALUES (?, ?, ?, ?, ?)`, [recipient, type, title, body, link])
+    .catch((e) => console.warn('[whatsapp-webhook] notify failed:', e.message));
+
+export async function handleInboundMessage(pool, message) {
   const from = message.from; // phone number
   if (!from) return;
 
-  // Look up the most recent outbound message to this phone.
-  // (whatsapp_messages timestamps the send as sent_at — there is no created_at
-  // column, so the old ORDER BY created_at threw and inbound replies matched
-  // nothing — D0.1.)
-  const [recent] = await promiseQuery(
-    pool,
-    `SELECT opportunity_doc_entry, message_type, whatsapp_message_id
-     FROM whatsapp_messages
-     WHERE phone = ? ORDER BY sent_at DESC LIMIT 1`,
-    [from],
-  );
-  if (!recent) {
-    console.log(`[whatsapp-webhook] Inbound from ${from} — no matching outbound found`);
+  const waId = message.id || null;
+  const contextId = message.context?.id || null;
+  const text = extractInboundText(message);
+  const intent = classifyInbound(text);
+
+  // P4.3 — match the exact message replied to (context.id) first, else fall back
+  // to the most-recent outbound to this phone (ordered by sent_at — D0.1).
+  let oppId = null;
+  let msgType = null;
+  if (contextId) {
+    const [ctx] = await promiseQuery(
+      pool,
+      `SELECT opportunity_doc_entry, message_type FROM whatsapp_messages WHERE whatsapp_message_id = ? LIMIT 1`,
+      [contextId],
+    );
+    if (ctx) { oppId = ctx.opportunity_doc_entry; msgType = ctx.message_type; }
+  }
+  if (oppId == null) {
+    const [recent] = await promiseQuery(
+      pool,
+      `SELECT opportunity_doc_entry, message_type FROM whatsapp_messages WHERE phone = ? ORDER BY sent_at DESC LIMIT 1`,
+      [from],
+    );
+    if (recent) { oppId = recent.opportunity_doc_entry; msgType = recent.message_type; }
+  }
+
+  // P4.0/P4.9 — persist every inbound; UNIQUE wa_message_id dedups Meta
+  // redeliveries. P4.8 — unmatched inbound (oppId NULL) is still kept for the
+  // reconciliation report.
+  try {
+    await promiseQuery(
+      pool,
+      `INSERT INTO whatsapp_inbound
+         (wa_message_id, from_phone, context_message_id, opportunity_doc_entry, body, intent, matched)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      [waId, from, contextId, oppId, text, intent, oppId != null ? 1 : 0],
+    );
+  } catch (err) {
+    if (err.code === 'ER_DUP_ENTRY') {
+      console.log(`[whatsapp-webhook] duplicate inbound ${waId} — skipping`);
+      return;
+    }
+    throw err;
+  }
+  if (oppId == null) {
+    console.log(`[whatsapp-webhook] inbound from ${from} unmatched — persisted for reconciliation`);
     return;
   }
 
-  const { opportunity_doc_entry: oppId, message_type: msgType } = recent;
-  console.log(`[whatsapp-webhook] Reply from ${from} for lead ${oppId} (${msgType})`);
+  console.log(`[whatsapp-webhook] Reply from ${from} for lead ${oppId} (${msgType}) intent=${intent}`);
 
-  // DS.4 — opt-out wins over everything and must run BEFORE the drip/recovery
-  // branches. A "STOP" suppresses future messaging and archives the lead; the old
-  // code's drip branch would otherwise mark it 'exited_replied' (an engaged
-  // signal — the wrong terminal).
-  if (isStopMessage(message)) {
+  // STOP always wins — opt-out + archive, even when routing is off (protective).
+  if (intent === 'stop') {
     await promiseQuery(
       pool,
       `UPDATE lead_extensions
           SET whatsapp_opted_out = TRUE, whatsapp_opted_out_at = NOW(),
-              dormant_since = COALESCE(dormant_since, NOW()),
-              archive_reason = 'Opted out of WhatsApp (STOP)'
+              dormant_since = COALESCE(dormant_since, NOW()), archive_reason = 'Opted out of WhatsApp (STOP)'
         WHERE opportunity_doc_entry = ?`,
       [oppId],
     );
     await promiseQuery(
       pool,
-      `UPDATE drip_sequence_state
-          SET status = 'exited_manual', exited_at = NOW(), exit_reason = 'opted_out (STOP)'
+      `UPDATE drip_sequence_state SET status = 'exited_manual', exited_at = NOW(), exit_reason = 'opted_out (STOP)'
         WHERE opportunity_doc_entry = ? AND status = 'active'`,
       [oppId],
     );
@@ -283,25 +317,86 @@ async function handleInboundMessage(pool, message) {
     return;
   }
 
+  // Recovery reply → clear dormancy (existing, always-on).
   if (msgType === 'recovery') {
-    // Reply to recovery → clear dormancy potential, re-open for contact
     await promiseQuery(
       pool,
       `UPDATE lead_extensions SET dormant_since = NULL, archive_reason = NULL
-       WHERE opportunity_doc_entry = ? AND dormant_since IS NOT NULL`,
+        WHERE opportunity_doc_entry = ? AND dormant_since IS NOT NULL`,
       [oppId],
     );
     console.log(`[whatsapp-webhook] Recovery reply: cleared dormancy for lead ${oppId}`);
   }
 
+  // Drip reply → exit the drip (existing, always-on).
   if (msgType === 'drip') {
-    // Reply to drip → exit drip with 'exited_replied' status
     await promiseQuery(
       pool,
       `UPDATE drip_sequence_state SET status = 'exited_replied', exited_at = NOW(), exit_reason = 'Customer replied via WhatsApp'
-       WHERE opportunity_doc_entry = ? AND status = 'active'`,
+        WHERE opportunity_doc_entry = ? AND status = 'active'`,
       [oppId],
     );
-    console.log(`[whatsapp-webhook] Drip reply: exited drip for lead ${oppId}`);
+  }
+
+  // P4.4/P4.5/P4.6 — classifier routing, gated until WHATSAPP_INBOUND_ROUTING is on.
+  if (INBOUND_ROUTING) {
+    await routeInbound(pool, oppId, intent, from);
+  }
+}
+
+// Route a classified inbound reply (gated). A reply is a contact, so it ends any
+// active first-contact campaign; then the intent drives a notification / re-qual /
+// re-prompt. The state-changing terminal actions (book the meeting, re-qualify with
+// a fresh capture) are the rep's, surfaced via notifications.
+async function routeInbound(pool, oppId, intent, from) {
+  await promiseQuery(
+    pool,
+    `UPDATE first_contact_state SET status = 'reached', ended_at = NOW(), end_reason = 'WhatsApp reply'
+      WHERE opportunity_doc_entry = ? AND status = 'active'`,
+    [oppId],
+  );
+  await promiseQuery(
+    pool,
+    `UPDATE call_nudges SET status = 'cancelled'
+      WHERE opportunity_doc_entry = ? AND reason = 'first_contact' AND status = 'pending'`,
+    [oppId],
+  );
+
+  const owner = await ownerOf(pool, oppId);
+
+  if (intent === 'meeting') {
+    await notify(pool, owner, 'whatsapp_meeting_request',
+      `WhatsApp: wants a meeting — lead #${oppId}`,
+      `Customer ${from} replied wanting a physical meeting. Schedule the meeting handoff.`,
+      `/leads/${oppId}`);
+  } else if (intent === 'zoom') {
+    // Changed details / Zoom → RE-QUALIFICATION marker (fresh capture is the rep's action).
+    await promiseQuery(
+      pool,
+      `UPDATE lead_extensions SET reactivation_flag = TRUE, archive_reason = 'WhatsApp: changed details / Zoom — re-qualify'
+        WHERE opportunity_doc_entry = ?`,
+      [oppId],
+    );
+    await notify(pool, owner, 'whatsapp_requalify',
+      `WhatsApp: re-qualify — lead #${oppId}`,
+      `Customer ${from} replied with changed details / wants Zoom. Re-qualify with a fresh capture.`,
+      `/leads/${oppId}`);
+  } else if (intent === 'vague') {
+    // P4.6 — bounded re-prompt (count includes this reply), then hand to the rep.
+    const [c] = await promiseQuery(
+      pool,
+      `SELECT COUNT(*) AS n FROM whatsapp_inbound WHERE opportunity_doc_entry = ? AND intent = 'vague'`,
+      [oppId],
+    );
+    if (c.n <= MAX_INBOUND_REPROMPTS) {
+      await sendWhatsAppTemplate({ to: from, templateName: 'chesa_clarify', variables: [] })
+        .catch((e) => console.warn('[whatsapp-webhook] re-prompt send failed:', e.message));
+      console.log(`[whatsapp-webhook] vague reply (${c.n}) — re-prompted lead ${oppId}`);
+    } else {
+      await notify(pool, owner, 'whatsapp_unclear',
+        `WhatsApp: unclear replies — lead #${oppId}`,
+        `Customer ${from} sent ${c.n} unclear replies after re-prompts. Please follow up.`,
+        `/leads/${oppId}`);
+    }
   }
 }

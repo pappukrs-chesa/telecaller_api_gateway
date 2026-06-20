@@ -10,6 +10,9 @@
 import { TRACK_CADENCE_DAYS } from '../../apis/telecaller/controllers/drip.js';
 import { sendWhatsAppTemplate } from '../../utils/whatsappClient.js';
 import { databases } from '../../middleware/mysqlMiddleware.js';
+import { scheduleCallNudge, SLOT_TIME } from '../../apis/telecaller/controllers/firstContact.js';
+import { DRIP_CONTENT } from '../../apis/telecaller/controllers/dripContent.js';
+import { nextWorkingSlot } from '../../utils/istClock.js';
 
 const pool = databases.telecaller;
 
@@ -17,6 +20,8 @@ const promiseQuery = (sql, params = []) =>
   new Promise((resolve, reject) => {
     pool.query(sql, params, (err, rows) => (err ? reject(err) : resolve(rows)));
   });
+
+const mysqlDate = (m) => m.format('YYYY-MM-DD HH:mm:ss');
 
 // Template name per track — these must be pre-approved in Meta Business Manager.
 const TRACK_TEMPLATES = {
@@ -40,7 +45,7 @@ export default async function processDripMessages(job) {
     // already-archived/dormant leads) even if an exit was missed upstream.
     // D0.8 — oldest-due first so a backlog of >50 rows can't starve the same leads.
     `SELECT d.id, d.opportunity_doc_entry, d.track, d.current_message_index, d.send_attempts,
-            le.equipment_interest, le.whatsapp_number, le.phone
+            le.equipment_interest, le.whatsapp_number, le.phone, le.assigned_to
      FROM drip_sequence_state d
      JOIN lead_extensions le ON le.opportunity_doc_entry = d.opportunity_doc_entry
      WHERE d.status = 'active' AND d.next_message_at <= NOW()
@@ -59,6 +64,7 @@ export default async function processDripMessages(job) {
   let sent = 0;
   let completed = 0;
   let parked = 0;
+  let anchors = 0;
 
   for (const row of dueRows) {
     const cadence = TRACK_CADENCE_DAYS[row.track];
@@ -109,16 +115,40 @@ export default async function processDripMessages(job) {
     // a Meta error still advanced the index and eventually archived a lead that
     // received nothing. Here a send must succeed first; failures are retried for
     // a bounded number of ticks, then the lead is parked for manual review.
-    const templateName = TRACK_TEMPLATES[row.track] || 'chesa_drip_generic';
+    // P3.2 — per-touch content + channel. Read the drip_message_content table,
+    // falling back to the DRIP_CONTENT constant so the channel plan survives an
+    // unseeded table. 'call' touches materialise a drip-anchor call_nudge; only
+    // 'whatsapp' touches send a template.
+    const [contentRow] = await promiseQuery(
+      `SELECT channel, template_name, call_slot FROM drip_message_content WHERE track = ? AND touch_index = ?`,
+      [row.track, sendIndex],
+    );
+    const fallback = DRIP_CONTENT[row.track]?.[sendIndex];
+    const channel = contentRow?.channel || fallback?.channel || 'whatsapp';
+    const templateName = contentRow?.template_name || fallback?.template || TRACK_TEMPLATES[row.track] || 'chesa_drip_generic';
+    const callSlotName = contentRow?.call_slot || fallback?.slot || 'morning';
 
-    // P3.0 — claim the touch BEFORE sending so a re-tick can't double-send. The
-    // UNIQUE(opportunity_doc_entry, drip_track, drip_index) makes the claim
-    // idempotent: a duplicate means this touch already went out, so we advance
-    // without re-sending. On send failure the claim is rolled back so the bounded
-    // retry can re-attempt next tick.
     let advance = false;
     let countSent = false;
-    if (phone) {
+
+    if (channel === 'call') {
+      // Call-led touch — put a drip-anchor call on the rep's worklist (no WhatsApp).
+      try {
+        const at = mysqlDate(nextWorkingSlot(undefined, SLOT_TIME[callSlotName] || SLOT_TIME.morning));
+        await scheduleCallNudge({ query: promiseQuery }, {
+          oppId: row.opportunity_doc_entry, reason: 'drip_anchor', touchIndex: sendIndex,
+          scheduledAt: at, slot: callSlotName === 'evening' ? 'evening' : 'morning', assignedTo: row.assigned_to,
+        });
+        advance = true;
+        anchors++;
+      } catch (err) {
+        console.error(`[drip-engine] drip call anchor failed for lead ${row.opportunity_doc_entry}:`, err.message);
+      }
+    } else if (phone) {
+      // WhatsApp touch — claim BEFORE sending so a re-tick can't double-send. The
+      // UNIQUE(opp,drip_track,drip_index) makes the claim idempotent: a duplicate
+      // means this touch already went out → advance without re-sending. On send
+      // failure the claim is rolled back so the bounded retry can re-attempt.
       let claimId = null;
       let alreadySent = false;
       try {
@@ -209,6 +239,6 @@ export default async function processDripMessages(job) {
     }
   }
 
-  console.log(`[drip-engine] Processed: ${sent} sent, ${completed} completed, ${parked} parked`);
-  return { processed: dueRows.length, sent, completed, parked };
+  console.log(`[drip-engine] Processed: ${sent} sent, ${anchors} call anchors, ${completed} completed, ${parked} parked`);
+  return { processed: dueRows.length, sent, anchors, completed, parked };
 }
