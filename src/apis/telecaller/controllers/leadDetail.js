@@ -36,7 +36,7 @@ export const getLeadDetail = async (req, res) => {
     // slow live BP fetch entirely and the page loads instantly. Legacy leads
     // with no local contact still get best-effort SAP enrichment.
     const needsSapEnrichment = !(extension.phone && extension.city);
-    const [sapBp, [attempts, drip, meetings, whatsapp, quotations]] = await Promise.all([
+    const [sapBp, [attempts, drip, meetings, whatsapp, quotations, inbound, firstContact]] = await Promise.all([
       needsSapEnrichment ? getBpFromSap(extension.customer_card_code) : Promise.resolve(null),
       Promise.all([
       promiseQuery(
@@ -70,6 +70,19 @@ export const getLeadDetail = async (req, res) => {
          ORDER BY created_at DESC`,
         [oppId],
       ),
+      // P6.6 — classified inbound WhatsApp replies. P6.7 — first-contact campaign state.
+      promiseQuery(
+        req.db.telecaller,
+        `SELECT id, intent, body, received_at FROM whatsapp_inbound
+         WHERE opportunity_doc_entry = ? ORDER BY received_at DESC LIMIT 20`,
+        [oppId],
+      ),
+      promiseQuery(
+        req.db.telecaller,
+        `SELECT current_touch_index, call_attempts_used, status
+         FROM first_contact_state WHERE opportunity_doc_entry = ? LIMIT 1`,
+        [oppId],
+      ),
     ]),
     ]);
 
@@ -92,6 +105,8 @@ export const getLeadDetail = async (req, res) => {
         meetings,
         whatsapp,
         quotations,
+        inbound,
+        firstContact: firstContact[0] || null,
       },
     });
   } catch (err) {
