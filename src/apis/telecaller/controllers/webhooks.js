@@ -297,6 +297,13 @@ export async function handleInboundMessage(pool, message) {
 
   console.log(`[whatsapp-webhook] Reply from ${from} for lead ${oppId} (${msgType}) intent=${intent}`);
 
+  // P4.7 — open/refresh the 24h customer-care window for this lead.
+  await promiseQuery(
+    pool,
+    `UPDATE lead_extensions SET last_inbound_at = NOW() WHERE opportunity_doc_entry = ?`,
+    [oppId],
+  );
+
   // STOP always wins — opt-out + archive, even when routing is off (protective).
   if (intent === 'stop') {
     await promiseQuery(

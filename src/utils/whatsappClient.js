@@ -24,6 +24,44 @@ const normalizeNumber = (to) => {
   return d;                                                                       // already has a country code
 };
 
+// P4.7 — WhatsApp 24h customer-care window. Free-form (non-template) messages are
+// only allowed within 24h of the customer's last inbound; template sends (all of
+// our current sends) are window-exempt.
+export const CARE_WINDOW_HOURS = 24;
+export const isWithinCareWindow = (lastInboundAt) => {
+  if (!lastInboundAt) return false;
+  const last = new Date(lastInboundAt).getTime();
+  if (Number.isNaN(last)) return false;
+  return Date.now() - last <= CARE_WINDOW_HOURS * 3600_000;
+};
+
+// Free-text send — blocked outside the 24h window (Meta policy). Not used today
+// (every send is a template), but this is the guard any future free-text reply
+// must go through.
+export const sendWhatsAppText = async ({ to, body, lastInboundAt }) => {
+  if (!isWithinCareWindow(lastInboundAt)) {
+    const err = new Error('Outside the 24h customer-care window — send a template instead');
+    err.code = 'WINDOW_CLOSED';
+    throw err;
+  }
+  to = normalizeNumber(to);
+  if (!to || to.length < 10) {
+    const err = new Error('Recipient phone number is missing or invalid');
+    err.code = 'INVALID_RECIPIENT';
+    throw err;
+  }
+  if (DRY_RUN || !WHATSAPP_URL || !ACCESS_TOKEN) {
+    console.log(`[whatsapp:dry-run] text to=${to}: ${body}`);
+    return { dryRun: true, messageId: `dry_${Date.now()}` };
+  }
+  const { data } = await axios.post(
+    WHATSAPP_URL,
+    { messaging_product: 'whatsapp', to, type: 'text', text: { body } },
+    { headers: { Authorization: `Bearer ${ACCESS_TOKEN}`, 'Content-Type': 'application/json' }, timeout: 15000 },
+  );
+  return { dryRun: false, messageId: data?.messages?.[0]?.id };
+};
+
 export const sendWhatsAppTemplate = async ({ to, templateName, languageCode = 'en', variables = [] }) => {
   to = normalizeNumber(to);
   if (!to || to.length < 10) {
