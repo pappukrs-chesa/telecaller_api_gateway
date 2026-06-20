@@ -220,6 +220,43 @@ export const getRequalificationQueue = async (req, res) => {
   }
 };
 
+// Calls-Due worklist — the rep's pending call_nudges (first contact, callbacks,
+// drip anchors, re-qual), oldest-due first, with SAP-enriched phone. P6.8.
+export const getCallingQueue = async (req, res) => {
+  try {
+    const rows = await promiseQuery(
+      req.db.telecaller,
+      `SELECT cn.opportunity_doc_entry AS id, cn.reason, cn.scheduled_at, cn.slot, cn.status,
+              COALESCE(cn.assigned_to, le.assigned_to) AS assigned_to,
+              le.equipment_interest AS equipment, le.phone, le.whatsapp_number, le.customer_card_code
+       FROM call_nudges cn
+       JOIN lead_extensions le ON le.opportunity_doc_entry = cn.opportunity_doc_entry
+       WHERE cn.status = 'pending'
+         AND COALESCE(cn.assigned_to, le.assigned_to) = ?
+         AND le.dormant_since IS NULL
+       ORDER BY cn.scheduled_at ASC
+       LIMIT 100`,
+      [req.user?.username || ''],
+    );
+
+    // Phone enrichment — prefer the locally-captured number, fall back to SAP BP.
+    const cardCodes = rows.map((r) => r.customer_card_code).filter(Boolean);
+    const bpMap = cardCodes.length ? await getBpBatch(cardCodes) : new Map();
+    const enriched = rows.map((r) => {
+      const bp = bpMap.get(r.customer_card_code);
+      return {
+        id: r.id, reason: r.reason, scheduled_at: r.scheduled_at, slot: r.slot, status: r.status,
+        assigned_to: r.assigned_to, equipment: r.equipment,
+        phone: r.phone || bp?.phone || '',
+        whatsapp_number: r.whatsapp_number || null,
+      };
+    });
+    res.json({ success: true, data: enriched });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+};
+
 // Six-month funnel — long-cycle leads or reactivation-flagged.
 export const getSixMonthQueue = async (req, res) => {
   try {
