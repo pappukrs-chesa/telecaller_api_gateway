@@ -13,6 +13,7 @@ import crypto from 'crypto';
 import { followUpQueue, safeAdd } from '../../../queues/index.js';
 import { sendWhatsAppTemplate } from '../../../utils/whatsappClient.js';
 import { classifyInbound } from './whatsappClassifier.js';
+import { pushStageToSap } from '../../../utils/sapStageSync.js';
 
 const VERIFY_TOKEN = process.env.WHATSAPP_VERIFY_TOKEN;
 // Meta App Secret — used to verify X-Hub-Signature-256 on inbound webhook POSTs.
@@ -320,6 +321,7 @@ export async function handleInboundMessage(pool, message) {
         WHERE opportunity_doc_entry = ? AND status = 'active'`,
       [oppId],
     );
+    pushStageToSap(oppId, 'archived'); // P5.7 — mirror the opt-out archive to SAP
     console.log(`[whatsapp-webhook] STOP from ${from}: opted out + archived lead ${oppId}`);
     return;
   }
@@ -377,10 +379,13 @@ async function routeInbound(pool, oppId, intent, from) {
       `Customer ${from} replied wanting a physical meeting. Schedule the meeting handoff.`,
       `/leads/${oppId}`);
   } else if (intent === 'zoom') {
-    // Changed details / Zoom → RE-QUALIFICATION marker (fresh capture is the rep's action).
+    // Changed details / Zoom → RE-QUALIFICATION work item (P5.2). Fresh timeline+budget
+    // capture is the rep's action (Amendment Gap 3); requalify_pending surfaces it.
     await promiseQuery(
       pool,
-      `UPDATE lead_extensions SET reactivation_flag = TRUE, archive_reason = 'WhatsApp: changed details / Zoom — re-qualify'
+      `UPDATE lead_extensions
+          SET requalify_pending = TRUE, requalify_reason = 'WhatsApp: changed details / Zoom',
+              requalify_at = NOW(), reactivation_flag = TRUE
         WHERE opportunity_doc_entry = ?`,
       [oppId],
     );

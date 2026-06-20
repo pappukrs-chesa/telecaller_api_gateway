@@ -201,6 +201,25 @@ export const getReactivationQueue = async (req, res) => {
   }
 };
 
+// Re-qualification queue — leads flagged for a fresh timeline+budget capture
+// (drip reply / WhatsApp "changed details" / not-interested-timing). P5.5.
+export const getRequalificationQueue = async (req, res) => {
+  try {
+    const rows = await promiseQuery(
+      req.db.telecaller,
+      `SELECT opportunity_doc_entry AS id, equipment_interest AS equipment,
+              requalify_reason AS reason, requalify_at, timeline
+       FROM lead_extensions
+       WHERE requalify_pending = TRUE AND assigned_to = ?
+       ORDER BY requalify_at DESC`,
+      [req.user?.username || ''],
+    );
+    res.json({ success: true, data: rows });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+};
+
 // Six-month funnel — long-cycle leads or reactivation-flagged.
 export const getSixMonthQueue = async (req, res) => {
   try {

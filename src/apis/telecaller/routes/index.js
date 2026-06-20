@@ -21,7 +21,7 @@ import { sendRecoveryWhatsapp } from '../controllers/recovery.js';
 import { enterDrip, exitDrip } from '../controllers/drip.js';
 import {
   getPipelineQueue, getNoResponseQueue, getDripQueue, getIdleQueue, getDormantQueue,
-  getReactivationQueue, getSixMonthQueue, getQueueCounts,
+  getReactivationQueue, getRequalificationQueue, getSixMonthQueue, getQueueCounts,
 } from '../controllers/queues.js';
 import { getLeadDetail } from '../controllers/leadDetail.js';
 import { listEmployees, listItems, listSources, listStates } from '../controllers/sapRefs.js';
@@ -173,6 +173,7 @@ router.get('/queue/drip', getDripQueue);
 router.get('/queue/idle', getIdleQueue);
 router.get('/queue/dormant', getDormantQueue);
 router.get('/queue/reactivation', getReactivationQueue);
+router.get('/queue/requalification', getRequalificationQueue);
 router.get('/queue/six-month', getSixMonthQueue);
 router.get('/queue/counts', getQueueCounts);
 

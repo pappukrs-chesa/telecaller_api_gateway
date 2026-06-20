@@ -32,6 +32,16 @@ export const sendRecoveryWhatsapp = async (req, res) => {
     });
   }
 
+  // P5.7a — never message a lead who opted out of WhatsApp.
+  const optRows = await promiseQuery(
+    req.db.telecaller,
+    `SELECT whatsapp_opted_out FROM lead_extensions WHERE opportunity_doc_entry = ?`,
+    [oppId],
+  );
+  if (optRows[0]?.whatsapp_opted_out) {
+    return res.status(409).json({ success: false, error: 'opted_out', message: 'This lead opted out of WhatsApp — cannot send.' });
+  }
+
   try {
     const { messageId, dryRun } = await sendWhatsAppTemplate({
       to: phone,
