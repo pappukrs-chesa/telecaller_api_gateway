@@ -80,6 +80,26 @@ export const seedFirstContact = async (tx, oppId) => {
 };
 
 /**
+ * Re-start the first-contact campaign for a re-surfaced lead (wrong-number
+ * recovery P5.3, 24-month re-touch P5.4). Unlike seedFirstContact, this RESETS an
+ * existing campaign back to active / touch 0.
+ */
+export const reseedFirstContact = async (tx, oppId) => {
+  const touch0 = FIRST_CONTACT_TOUCHES[0];
+  const nextTouchAt = mysqlDate(nextWorkingSlot(undefined, SLOT_TIME[touch0.slot]));
+  await tx.query(
+    `INSERT INTO first_contact_state
+       (opportunity_doc_entry, current_touch_index, call_attempts_used, next_touch_at, status)
+     VALUES (?, 0, 0, ?, 'active')
+     ON DUPLICATE KEY UPDATE
+       current_touch_index = 0, call_attempts_used = 0, next_touch_at = VALUES(next_touch_at),
+       status = 'active', started_at = NOW(), ended_at = NULL, end_reason = NULL, last_slot = NULL`,
+    [oppId, nextTouchAt],
+  );
+  return { reseeded: true, nextTouchAt };
+};
+
+/**
  * Worker step: materialise the touch at `currentIndex` (call → nudge; whatsapp →
  * deferred creative) then advance the campaign to the next touch. When there are
  * no touches left, stops scheduling (next_touch_at = NULL) — the campaign then

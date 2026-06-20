@@ -202,8 +202,10 @@ export const routeOutcome = async (tx, ctx) => {
     }
 
     case 'wrong_number':
-      // Recovery via alt channel (7-day) is a dedicated flow (Phase 5); the call
-      // disposition itself just records it.
+      // P5.3/P5.6 — start the 7-day alt-channel recovery clock. Recovery (a
+      // corrected number) re-seeds FIRST CONTACT; the timeout scanner archives if
+      // not recovered within 7 days.
+      await tx.query(`UPDATE lead_extensions SET wrong_number_at = NOW() WHERE opportunity_doc_entry = ?`, [oppId]);
       return { route: 'wrong_number' };
 
     case 'replied':

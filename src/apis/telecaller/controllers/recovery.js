@@ -4,6 +4,10 @@
 // (reply-checker cron will set dormant_since — see cron/recoveryScanner.js).
 
 import { sendWhatsAppTemplate } from '../../../utils/whatsappClient.js';
+import { withTransaction } from '../../../utils/withTransaction.js';
+import { reseedFirstContact } from './firstContact.js';
+
+const FIRST_CONTACT_AUTOMATION = process.env.FIRST_CONTACT_AUTOMATION === 'true';
 
 const promiseQuery = (pool, sql, params = []) =>
   new Promise((resolve, reject) => {
@@ -89,6 +93,40 @@ export const sendRecoveryWhatsapp = async (req, res) => {
         providerError: providerErr || null,
       });
     }
+    res.status(500).json({ success: false, message: err.message });
+  }
+};
+
+// POST /api/telecaller/leads/:id/recover-number — P5.3. A wrong number was
+// corrected within the 7-day window: update the contact, clear the wrong-number
+// state, and re-enter FIRST CONTACT on the new number.
+export const recoverNumber = async (req, res) => {
+  const oppId = Number(req.params.id);
+  if (!Number.isInteger(oppId)) {
+    return res.status(400).json({ success: false, message: 'Invalid lead id' });
+  }
+  const { phone, whatsappNumber } = req.body || {};
+  if (!phone || String(phone).replace(/\D/g, '').length < 10) {
+    return res.status(422).json({ success: false, message: 'A valid phone number is required' });
+  }
+  try {
+    const result = await promiseQuery(
+      req.db.telecaller,
+      `UPDATE lead_extensions
+          SET phone = ?, whatsapp_number = COALESCE(?, ?), phone_verified = TRUE,
+              wrong_number_at = NULL, dormant_since = NULL, archive_reason = NULL
+        WHERE opportunity_doc_entry = ?`,
+      [phone, whatsappNumber || null, phone, oppId],
+    );
+    if (!result.affectedRows) {
+      return res.status(404).json({ success: false, message: 'Lead not found' });
+    }
+    if (FIRST_CONTACT_AUTOMATION) {
+      await withTransaction(req.db.telecaller, (tx) => reseedFirstContact(tx, oppId))
+        .catch((e) => console.warn('[recover-number] reseed skipped:', e.message));
+    }
+    res.json({ success: true, message: 'Number recovered — re-entering first contact', data: { opportunityDocEntry: oppId } });
+  } catch (err) {
     res.status(500).json({ success: false, message: err.message });
   }
 };

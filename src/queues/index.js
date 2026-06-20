@@ -22,6 +22,8 @@ export const reactivationScannerQueue = new Queue('reactivation-scanner', redisC
 export const notificationQueue = new Queue('notifications', redisConfig);
 export const sapIngestQueue = new Queue('sap-lead-ingest', redisConfig);
 export const firstContactQueue = new Queue('first-contact', redisConfig);
+export const wrongNumberQueue = new Queue('wrong-number-timeout', redisConfig);
+export const retouchQueue = new Queue('retouch', redisConfig);
 
 /**
  * Safe job enqueue — only adds if Redis is ready.
@@ -123,7 +125,25 @@ export async function startWorkers() {
       removeOnFail: 50,
     });
 
-    console.log('[Queue] Workers started: drip-messages (every 5m), sla-alerts (every 2m), followup-tasks, idle-scanner (daily), reactivation-scanner (daily), notifications, sap-lead-ingest (daily 06:00), first-contact (every 5m)');
+    // Wrong-number 7-day timeout scanner — runs once daily (P5.6)
+    const { default: processWrongNumberTimeout } = await import('./processors/wrongNumberTimeout.processor.js');
+    new Worker('wrong-number-timeout', processWrongNumberTimeout, redisConfig.connection ? redisConfig : { connection: redisConfig.connection });
+    await wrongNumberQueue.add('wrong-number-scan', {}, {
+      repeat: { every: 24 * 60 * 60 * 1000 },
+      removeOnComplete: 10,
+      removeOnFail: 10,
+    });
+
+    // 24-month re-touch scanner — runs once daily (P5.4)
+    const { default: processRetouch } = await import('./processors/retouch.processor.js');
+    new Worker('retouch', processRetouch, redisConfig.connection ? redisConfig : { connection: redisConfig.connection });
+    await retouchQueue.add('retouch-scan', {}, {
+      repeat: { every: 24 * 60 * 60 * 1000 },
+      removeOnComplete: 10,
+      removeOnFail: 10,
+    });
+
+    console.log('[Queue] Workers started: drip-messages (every 5m), sla-alerts (every 2m), followup-tasks, idle-scanner (daily), reactivation-scanner (daily), notifications, sap-lead-ingest (daily 06:00), first-contact (every 5m), wrong-number-timeout (daily), retouch (daily)');
   } catch (err) {
     console.error('[Queue] Failed to start workers:', err.message);
   }

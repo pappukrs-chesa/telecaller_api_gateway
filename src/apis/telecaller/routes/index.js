@@ -17,7 +17,7 @@ import {
   scheduleZoomMeeting, schedulePhysicalMeeting,
   uploadMeetingSummary, getMeetingSlaStatus, confirmDecisionTimeline,
 } from '../controllers/meetings.js';
-import { sendRecoveryWhatsapp } from '../controllers/recovery.js';
+import { sendRecoveryWhatsapp, recoverNumber } from '../controllers/recovery.js';
 import { enterDrip, exitDrip } from '../controllers/drip.js';
 import {
   getPipelineQueue, getNoResponseQueue, getDripQueue, getIdleQueue, getDormantQueue,
@@ -148,6 +148,8 @@ router.get('/sales/users', requireRole('telecaller', 'manager', 'admin'), listSa
 // Recovery + drip — drip entry requires full qualification.
 // SOP §2: bucket movement blocked without qualification.
 router.post('/leads/:id/recovery-whatsapp', phoneVerifiedGate, sendRecoveryWhatsapp);
+// Recover a wrong number (no phone gate — the whole point is the phone was wrong). P5.3.
+router.post('/leads/:id/recover-number', recoverNumber);
 router.post('/drip/enter/:id', phoneVerifiedGate, qualificationGate, enterDrip);
 router.post('/drip/exit/:id', phoneVerifiedGate, exitDrip);
 
