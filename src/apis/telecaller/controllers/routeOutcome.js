@@ -17,6 +17,9 @@
 
 import { TIMELINE_TO_TRACK, enterDripForLead } from './drip.js';
 import { nextWorkingSlot, SLOTS } from '../../../utils/istClock.js';
+import {
+  reachFirstContact, cancelFirstContact, exhaustFirstContact, markNudgeDone, FIRST_CONTACT_CALL_LIMIT,
+} from './firstContact.js';
 
 export const NOT_INTERESTED_REASONS = ['genuine_no', 'timing_budget', 'already_purchased'];
 const CALLBACK_MAX_TRIES = 2;       // Amendment Gap 2: 1-2 no-answer tries, then drip
@@ -73,7 +76,7 @@ const clearCallback = (tx, oppId) =>
  */
 export const routeOutcome = async (tx, ctx) => {
   const {
-    oppId, outcome, attemptNumber = 0,
+    oppId, outcome, attemptNumber = 0, attemptId = null,
     readyNow = false, notInterestedReason = null, callbackAt = null,
   } = ctx;
 
@@ -93,6 +96,47 @@ export const routeOutcome = async (tx, ctx) => {
     }
     return track;
   };
+
+  // ── First-contact completion (P2.5/P2.6/P2.7) ────────────────────────────
+  // If this disposition completes an active FIRST CONTACT call, close the
+  // worklist nudge and advance/close the campaign before normal routing.
+  const fcRows = await tx.query(
+    `SELECT call_attempts_used FROM first_contact_state
+      WHERE opportunity_doc_entry = ? AND status = 'active' FOR UPDATE`,
+    [oppId],
+  );
+  const fc = fcRows[0] || null;
+  if (fc) {
+    const pending = await tx.query(
+      `SELECT id FROM call_nudges
+        WHERE opportunity_doc_entry = ? AND reason = 'first_contact' AND status = 'pending'
+        ORDER BY scheduled_at ASC LIMIT 1`,
+      [oppId],
+    );
+    if (pending[0]) await markNudgeDone(tx, pending[0].id, attemptId); // P2.6
+
+    if (outcome === 'no_response') {
+      // P2.7 — count the attempt; the 4th no-contact ends the campaign → ARCHIVED.
+      const used = (fc.call_attempts_used || 0) + 1;
+      await tx.query(
+        `UPDATE first_contact_state SET call_attempts_used = ? WHERE opportunity_doc_entry = ?`,
+        [used, oppId],
+      );
+      if (used >= FIRST_CONTACT_CALL_LIMIT) {
+        await exhaustFirstContact(tx, oppId, 'all first-contact attempts done');
+        await archiveLead(tx, oppId, 'First contact — all attempts done, no response');
+        return { route: 'archived', reason: 'first_contact_exhausted' };
+      }
+      return { route: 'first_contact_retry', callAttemptsUsed: used };
+    }
+    if (outcome === 'wrong_number') {
+      // Number is bad — end first contact; the wrong_number branch handles recovery.
+      await cancelFirstContact(tx, oppId, 'wrong number');
+    } else {
+      // engaged / not_interested / call_back_requested / replied — a contact (P2.5).
+      await reachFirstContact(tx, oppId, `first contact reached: ${outcome}`);
+    }
+  }
 
   switch (outcome) {
     case 'engaged': {

@@ -8,6 +8,7 @@ import { pushAttemptActivity } from '../../../utils/sapActivitySync.js';
 import { callLogState, validateChain } from '../../../utils/callLogState.js';
 import { withTransaction } from '../../../utils/withTransaction.js';
 import { routeOutcome, NOT_INTERESTED_REASONS } from './routeOutcome.js';
+import { pushStageToSap } from '../../../utils/sapStageSync.js';
 
 // Outcome→route dispatcher is gated OFF by default. It requires new request
 // fields (ready_now, not_interested_reason, callback_at) the frontend doesn't
@@ -117,7 +118,7 @@ export const logAttempt = async (req, res) => {
         insertId = ins.insertId;
         if (ROUTE_OUTCOMES) {
           routeResult = await routeOutcome(tx, {
-            oppId, outcome, attemptNumber: nextNumber,
+            oppId, outcome, attemptNumber: nextNumber, attemptId: insertId,
             readyNow: !!ready_now,
             notInterestedReason: not_interested_reason || null,
             callbackAt: callback_at || null,
@@ -135,6 +136,15 @@ export const logAttempt = async (req, res) => {
         return res.status(422).json({ success: false, error: 'reason_required', message: err.message });
       }
       throw err; // handled by the outer catch (enum/500)
+    }
+
+    // P3.6 — sync the routed terminal stage to SAP (non-blocking, post-commit).
+    // enterDripForLead doesn't push SAP itself, so the dispatcher's drip entries
+    // sync their six_month_funnel stage here too.
+    if (routeResult) {
+      if (routeResult.route === 'drip') pushStageToSap(oppId, 'six_month_funnel');
+      else if (routeResult.route === 'archived') pushStageToSap(oppId, 'archived');
+      else if (routeResult.route === 'requalification') pushStageToSap(oppId, 'requalification');
     }
 
     // Mirror the call into SAP as a Phone Call Activity on the opportunity.

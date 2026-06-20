@@ -30,6 +30,8 @@ const STAGE_PROBABILITY = {
   quotation_sent:             85,
   six_month_funnel:           15,
   handed_back:                10,
+  requalification:            20,   // P3.6 — re-surfaced lead, fresh re-qualification
+  archived:                    0,   // P3.6 — filed (no response / not interested / exhausted)
   closed_won:                100,
   closed_lost:                  0,
 };

@@ -8,14 +8,16 @@ import assert from 'node:assert/strict';
 import { routeOutcome } from '../src/apis/telecaller/controllers/routeOutcome.js';
 import { enterDripForLead } from '../src/apis/telecaller/controllers/drip.js';
 
-const makeTx = (leadRow) => {
+const makeTx = (leadRow, { fc = [], nudge = [] } = {}) => {
   const calls = [];
   return {
     calls,
     query: async (sql) => {
       const flat = sql.replace(/\s+/g, ' ').trim();
       calls.push(flat);
-      if (/FOR UPDATE/i.test(flat)) return [leadRow];
+      if (/FROM first_contact_state/i.test(flat)) return fc;       // active campaign rows (default: none)
+      if (/FROM call_nudges/i.test(flat)) return nudge;            // pending nudge rows
+      if (/FROM lead_extensions .*FOR UPDATE/i.test(flat)) return [leadRow];
       return {};
     },
   };
@@ -141,15 +143,49 @@ test('wrong_number → wrong_number; replied → noop', async () => {
   assert.equal((await routeOutcome(t2, { oppId: 1, outcome: 'replied' })).route, 'noop');
 });
 
+// ── First-contact completion (P2.5/P2.6/P2.7) ───────────────────────────────
+test('first-contact no_response (used 0) → retry, marks nudge done, counts attempt', async () => {
+  const tx = makeTx(lead(), { fc: [{ call_attempts_used: 0 }], nudge: [{ id: 99 }] });
+  const r = await routeOutcome(tx, { oppId: 1, outcome: 'no_response', attemptNumber: 1, attemptId: 5 });
+  assert.equal(r.route, 'first_contact_retry');
+  assert.equal(r.callAttemptsUsed, 1);
+  assert.ok(did(tx, "status = 'done'"));                               // nudge completed
+  assert.ok(did(tx, 'UPDATE first_contact_state SET call_attempts_used'));
+});
+
+test('first-contact no_response (used 3) → 4th attempt exhausts → archived', async () => {
+  const tx = makeTx(lead(), { fc: [{ call_attempts_used: 3 }], nudge: [{ id: 99 }] });
+  const r = await routeOutcome(tx, { oppId: 1, outcome: 'no_response', attemptNumber: 4, attemptId: 6 });
+  assert.equal(r.route, 'archived');
+  assert.equal(r.reason, 'first_contact_exhausted');
+  assert.ok(did(tx, "stage = 'archived'"));
+});
+
+test('first-contact engaged (reached) → ends campaign + routes drip', async () => {
+  const tx = makeTx(lead({ timeline: '3_months' }), { fc: [{ call_attempts_used: 1 }], nudge: [{ id: 99 }] });
+  const r = await routeOutcome(tx, { oppId: 1, outcome: 'engaged', readyNow: false, attemptId: 7 });
+  assert.equal(r.route, 'drip');
+  assert.ok(did(tx, 'UPDATE first_contact_state'));   // reachFirstContact
+  assert.ok(did(tx, 'INSERT INTO drip_sequence_state'));
+});
+
+test('first-contact wrong_number → cancels campaign + wrong_number route', async () => {
+  const tx = makeTx(lead(), { fc: [{ call_attempts_used: 1 }], nudge: [{ id: 99 }] });
+  const r = await routeOutcome(tx, { oppId: 1, outcome: 'wrong_number', attemptId: 8 });
+  assert.equal(r.route, 'wrong_number');
+  assert.ok(did(tx, 'UPDATE first_contact_state'));   // cancelFirstContact
+});
+
 // ── enterDripForLead directly ───────────────────────────────────────────────
 test('enterDripForLead rejects an invalid track', async () => {
   const tx = makeTx({});
   await assert.rejects(enterDripForLead(tx, 1, 'bogus', 'engaged_not_ready'), (e) => e.code === 'INVALID_TRACK');
 });
 
-test('enterDripForLead inserts state + sets first_call_route', async () => {
+test('enterDripForLead snapshots history, inserts state + sets first_call_route', async () => {
   const tx = makeTx({});
   await enterDripForLead(tx, 1, '1_month', 'callback_exhausted');
+  assert.ok(did(tx, 'INSERT INTO drip_sequence_history'));   // P3.5 re-entry snapshot
   assert.ok(did(tx, 'INSERT INTO drip_sequence_state'));
   assert.ok(did(tx, "first_call_route = 'drip_info'"));
 });

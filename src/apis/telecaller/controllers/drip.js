@@ -54,6 +54,16 @@ export const enterDripForLead = async (tx, oppId, track, originOutcome = null) =
     err.code = 'INVALID_TRACK';
     throw err;
   }
+  // P3.5 — snapshot any existing drip into history before the upsert resets it,
+  // so re-entry (re-qual, callback-exhaustion) keeps an audit trail. INSERT…SELECT
+  // is a no-op when the lead has no prior drip row.
+  await tx.query(
+    `INSERT INTO drip_sequence_history
+       (opportunity_doc_entry, track, origin_outcome, current_message_index, status, started_at, ended_at, exit_reason)
+     SELECT opportunity_doc_entry, track, origin_outcome, current_message_index, status, started_at, exited_at, exit_reason
+       FROM drip_sequence_state WHERE opportunity_doc_entry = ?`,
+    [oppId],
+  );
   await tx.query(
     `INSERT INTO drip_sequence_state
        (opportunity_doc_entry, track, origin_outcome, current_message_index, next_message_at, status, send_attempts)

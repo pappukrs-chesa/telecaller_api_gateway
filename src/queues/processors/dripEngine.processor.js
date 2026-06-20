@@ -110,38 +110,55 @@ export default async function processDripMessages(job) {
     // received nothing. Here a send must succeed first; failures are retried for
     // a bounded number of ticks, then the lead is parked for manual review.
     const templateName = TRACK_TEMPLATES[row.track] || 'chesa_drip_generic';
-    let sendOk = false;
-    try {
-      if (!phone) {
-        const err = new Error('No recipient phone on lead or WhatsApp history');
-        err.code = 'INVALID_RECIPIENT';
-        throw err;
+
+    // P3.0 — claim the touch BEFORE sending so a re-tick can't double-send. The
+    // UNIQUE(opportunity_doc_entry, drip_track, drip_index) makes the claim
+    // idempotent: a duplicate means this touch already went out, so we advance
+    // without re-sending. On send failure the claim is rolled back so the bounded
+    // retry can re-attempt next tick.
+    let advance = false;
+    let countSent = false;
+    if (phone) {
+      let claimId = null;
+      let alreadySent = false;
+      try {
+        const claim = await promiseQuery(
+          `INSERT INTO whatsapp_messages
+             (opportunity_doc_entry, phone, template_name, message_type, drip_track, drip_index, payload)
+           VALUES (?, ?, ?, 'drip', ?, ?, ?)`,
+          [row.opportunity_doc_entry, phone, templateName, row.track, sendIndex, JSON.stringify({ track: row.track, index: sendIndex })],
+        );
+        claimId = claim.insertId;
+      } catch (err) {
+        if (err.code === 'ER_DUP_ENTRY') alreadySent = true;
+        else console.error(`[drip-engine] claim failed for lead ${row.opportunity_doc_entry}:`, err.message);
       }
-      const { messageId } = await sendWhatsAppTemplate({
-        to: phone,
-        templateName,
-        variables: [row.equipment_interest || 'dental equipment', String(sendIndex)],
-      });
 
-      // Log the sent message
-      await promiseQuery(
-        `INSERT INTO whatsapp_messages
-           (opportunity_doc_entry, phone, template_name, message_type, whatsapp_message_id, payload)
-         VALUES (?, ?, ?, 'drip', ?, ?)`,
-        [row.opportunity_doc_entry, phone, templateName, messageId, JSON.stringify({ track: row.track, index: sendIndex })],
-      );
-
-      sendOk = true;
-      sent++;
-    } catch (err) {
-      console.error(`[drip-engine] WhatsApp send failed for lead ${row.opportunity_doc_entry}:`, err.message);
+      if (alreadySent) {
+        advance = true; // touch already sent on a prior tick — advance, don't re-send
+      } else if (claimId) {
+        try {
+          const { messageId } = await sendWhatsAppTemplate({
+            to: phone,
+            templateName,
+            variables: [row.equipment_interest || 'dental equipment', String(sendIndex)],
+          });
+          await promiseQuery(`UPDATE whatsapp_messages SET whatsapp_message_id = ? WHERE id = ?`, [messageId, claimId]);
+          advance = true;
+          countSent = true;
+        } catch (err) {
+          console.error(`[drip-engine] WhatsApp send failed for lead ${row.opportunity_doc_entry}:`, err.message);
+          await promiseQuery(`DELETE FROM whatsapp_messages WHERE id = ?`, [claimId]).catch(() => {});
+        }
+      }
     }
+    if (countSent) sent++;
 
-    if (!sendOk) {
-      // Bounded retry: count the failure and leave current_message_index alone so
-      // the SAME touch is retried next tick. Once the cap is hit, park the lead as
-      // 'exited_manual' (visible for manual review) rather than wedging forever or
-      // silently archiving.
+    if (!advance) {
+      // No phone, claim error, or send failure → bounded retry, leaving
+      // current_message_index alone so the SAME touch retries next tick. At the
+      // cap, park the lead as 'exited_manual' (visible for review) rather than
+      // wedging forever or silently archiving.
       const attempts = (row.send_attempts || 0) + 1;
       if (attempts >= MAX_SEND_ATTEMPTS) {
         await promiseQuery(

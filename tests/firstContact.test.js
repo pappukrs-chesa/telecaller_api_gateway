@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import {
   FIRST_CONTACT_TOUCHES, FIRST_CONTACT_CALL_LIMIT,
   seedFirstContact, scheduleCallNudge, materializeAndAdvance,
-  reachFirstContact, cancelFirstContact,
+  reachFirstContact, cancelFirstContact, markNudgeDone,
 } from '../src/apis/telecaller/controllers/firstContact.js';
 
 const makeTx = (firstContactRows = []) => {
@@ -94,4 +94,12 @@ test('cancelFirstContact ends campaign as cancelled + cancels nudges', async () 
   const upd = callWith(tx, 'UPDATE first_contact_state');
   assert.equal(upd.params[0], 'cancelled');
   assert.ok(did(tx, 'UPDATE call_nudges'));
+});
+
+test('markNudgeDone marks the nudge done with the resolving attempt id', async () => {
+  const tx = makeTx();
+  await markNudgeDone(tx, 99, 5);
+  const c = callWith(tx, 'UPDATE call_nudges');
+  assert.ok(c.sql.includes("status = 'done'"));
+  assert.deepEqual(c.params, [5, 99]);
 });

@@ -397,6 +397,16 @@ export const schedulePhysicalMeeting = async (req, res) => {
       [salesperson, oppId],
     );
 
+    // P3.4 — booking a physical meeting exits any active drip so a converting lead
+    // stops receiving nurture touches.
+    await promiseQuery(
+      req.db.telecaller,
+      `UPDATE drip_sequence_state
+          SET status = 'exited_meeting_booked', exited_at = NOW(), exit_reason = 'Physical meeting booked'
+        WHERE opportunity_doc_entry = ? AND status = 'active'`,
+      [oppId],
+    );
+
     // Push stage transition to SAP (non-blocking)
     pushStageToSap(oppId, 'physical_meeting_scheduled');
 

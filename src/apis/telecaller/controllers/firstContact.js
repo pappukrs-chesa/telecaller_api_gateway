@@ -147,3 +147,15 @@ export const reachFirstContact = (tx, oppId, reason = 'contact made') =>
 // The lead left first contact another way (e.g. wrong number unrecovered).
 export const cancelFirstContact = (tx, oppId, reason = 'left first contact') =>
   endFirstContact(tx, oppId, 'cancelled', reason);
+
+// All FIRST_CONTACT_CALL_LIMIT call attempts used with no contact → end exhausted
+// (the flowchart's "all attempts done → ARCHIVED"; the archive itself is the caller's).
+export const exhaustFirstContact = (tx, oppId, reason = 'all attempts done') =>
+  endFirstContact(tx, oppId, 'exhausted', reason);
+
+// Mark a worklist nudge completed, linking the attempt that resolved it (P2.6).
+export const markNudgeDone = (tx, nudgeId, attemptId = null) =>
+  tx.query(
+    `UPDATE call_nudges SET status = 'done', source_attempt_id = ?, done_at = NOW() WHERE id = ?`,
+    [attemptId, nudgeId],
+  );
