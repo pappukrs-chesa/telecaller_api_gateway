@@ -11,7 +11,7 @@
     "seed:user": "node scripts/seedTestUser.js",
     "seed:drip": "node scripts/seedDripContent.mjs",
     "cleanup": "node scripts/cleanup.js",
-    "test": "node --test"
+    "test": "node --test --test-force-exit"
   },
   "dependencies": {
     "axios": "^1.7.9",
