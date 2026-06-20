@@ -257,7 +257,11 @@ export const getCallingQueue = async (req, res) => {
   }
 };
 
-// Six-month funnel — long-cycle leads or reactivation-flagged.
+// Six-month funnel — long-cycle leads or reactivation-flagged, PLUS the 24-month
+// re-touch pool (P6.12). 'already purchased' leads are parked with reactivate_by =
+// +24 months (routeOutcome.scheduleReTouch); they sit archived until the retouch
+// scanner re-seeds them, so surface them here (with a `retouch` marker the FE
+// badges distinctly) instead of leaving them invisible in the funnel.
 export const getSixMonthQueue = async (req, res) => {
   try {
     const rows = await promiseQuery(
@@ -269,13 +273,18 @@ export const getSixMonthQueue = async (req, res) => {
          le.timeline,
          le.reactivate_by,
          le.archive_reason       AS reason,
-         COALESCE(cr.reactivation_flag, le.reactivation_flag) AS reactivation_flag
+         COALESCE(cr.reactivation_flag, le.reactivation_flag) AS reactivation_flag,
+         (le.reactivate_by IS NOT NULL AND le.archive_reason LIKE '%24-month re-touch%') AS retouch
        FROM lead_extensions le
        LEFT JOIN closure_records cr ON cr.opportunity_doc_entry = le.opportunity_doc_entry
-       WHERE (le.timeline = '6_plus_months' OR le.reactivation_flag = TRUE
-              OR cr.reactivation_flag = TRUE)
-         AND le.stage NOT IN ('won','closed_won','archived')
-         AND le.assigned_to = ?
+       WHERE le.assigned_to = ?
+         AND (
+               (
+                 (le.timeline = '6_plus_months' OR le.reactivation_flag = TRUE OR cr.reactivation_flag = TRUE)
+                 AND le.stage NOT IN ('won','closed_won','archived')
+               )
+               OR (le.reactivate_by IS NOT NULL AND le.archive_reason LIKE '%24-month re-touch%')
+             )
        ORDER BY le.reactivate_by ASC, le.updated_at DESC`,
       [req.user?.username || ''],
     );

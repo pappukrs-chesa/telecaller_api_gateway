@@ -25,7 +25,7 @@ import {
 } from '../controllers/queues.js';
 import { getLeadDetail } from '../controllers/leadDetail.js';
 import { listEmployees, listItems, listSources, listStates } from '../controllers/sapRefs.js';
-import { whatsappWebhookVerify, whatsappWebhookHandler, verifyWhatsappSignature } from '../controllers/webhooks.js';
+import { whatsappWebhookVerify, whatsappWebhookHandler, verifyWhatsappSignature, reclassifyInbound } from '../controllers/webhooks.js';
 import {
   createQuotation, getQuotation, updateQuotation,
   getLeadQuotations, getQuotationVersions, syncQuotationToSap,
@@ -150,6 +150,8 @@ router.get('/sales/users', requireRole('telecaller', 'manager', 'admin'), listSa
 router.post('/leads/:id/recovery-whatsapp', phoneVerifiedGate, sendRecoveryWhatsapp);
 // Recover a wrong number (no phone gate — the whole point is the phone was wrong). P5.3.
 router.post('/leads/:id/recover-number', recoverNumber);
+// Manual classifier override for an inbound WhatsApp reply (P6.14).
+router.post('/leads/:id/reclassify', reclassifyInbound);
 router.post('/drip/enter/:id', phoneVerifiedGate, qualificationGate, enterDrip);
 router.post('/drip/exit/:id', phoneVerifiedGate, exitDrip);
 

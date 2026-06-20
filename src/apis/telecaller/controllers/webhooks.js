@@ -243,6 +243,27 @@ const notify = (pool, recipient, type, title, body, link) =>
   promiseQuery(pool, `INSERT INTO notifications (recipient, type, title, body, link) VALUES (?, ?, ?, ?, ?)`, [recipient, type, title, body, link])
     .catch((e) => console.warn('[whatsapp-webhook] notify failed:', e.message));
 
+// STOP opt-out is protective and ALWAYS honoured (even when routing is gated off):
+// opt the lead out of WhatsApp, archive it, exit any active drip, and mirror the
+// archive to SAP. Shared by the inbound webhook and the manual reclassify endpoint.
+async function applyStopOptOut(pool, oppId) {
+  await promiseQuery(
+    pool,
+    `UPDATE lead_extensions
+        SET whatsapp_opted_out = TRUE, whatsapp_opted_out_at = NOW(),
+            dormant_since = COALESCE(dormant_since, NOW()), archive_reason = 'Opted out of WhatsApp (STOP)'
+      WHERE opportunity_doc_entry = ?`,
+    [oppId],
+  );
+  await promiseQuery(
+    pool,
+    `UPDATE drip_sequence_state SET status = 'exited_manual', exited_at = NOW(), exit_reason = 'opted_out (STOP)'
+      WHERE opportunity_doc_entry = ? AND status = 'active'`,
+    [oppId],
+  );
+  pushStageToSap(oppId, 'archived'); // P5.7 — mirror the opt-out archive to SAP
+}
+
 export async function handleInboundMessage(pool, message) {
   const from = message.from; // phone number
   if (!from) return;
@@ -307,21 +328,7 @@ export async function handleInboundMessage(pool, message) {
 
   // STOP always wins — opt-out + archive, even when routing is off (protective).
   if (intent === 'stop') {
-    await promiseQuery(
-      pool,
-      `UPDATE lead_extensions
-          SET whatsapp_opted_out = TRUE, whatsapp_opted_out_at = NOW(),
-              dormant_since = COALESCE(dormant_since, NOW()), archive_reason = 'Opted out of WhatsApp (STOP)'
-        WHERE opportunity_doc_entry = ?`,
-      [oppId],
-    );
-    await promiseQuery(
-      pool,
-      `UPDATE drip_sequence_state SET status = 'exited_manual', exited_at = NOW(), exit_reason = 'opted_out (STOP)'
-        WHERE opportunity_doc_entry = ? AND status = 'active'`,
-      [oppId],
-    );
-    pushStageToSap(oppId, 'archived'); // P5.7 — mirror the opt-out archive to SAP
+    await applyStopOptOut(pool, oppId);
     console.log(`[whatsapp-webhook] STOP from ${from}: opted out + archived lead ${oppId}`);
     return;
   }
@@ -412,3 +419,48 @@ async function routeInbound(pool, oppId, intent, from) {
     }
   }
 }
+
+// P6.14 — manual classifier override. A rep corrects the auto-classified intent of
+// an inbound reply (e.g. a "vague" that was really a meeting request). Authenticated
+// route (POST /leads/:id/reclassify) — so unlike the public webhook, the routing
+// side-effects fire as soon as routing is armed; STOP opt-out is always honoured.
+const VALID_INTENTS = new Set(['stop', 'meeting', 'zoom', 'vague']);
+
+export const reclassifyInbound = async (req, res) => {
+  const oppId = Number(req.params.id);
+  const { inboundId, intent } = req.body || {};
+  if (!Number.isFinite(oppId)) return res.status(400).json({ success: false, message: 'Bad lead id' });
+  if (!VALID_INTENTS.has(intent)) return res.status(400).json({ success: false, message: 'intent must be stop|meeting|zoom|vague' });
+
+  const pool = req.db.telecaller;
+  try {
+    // The inbound row must exist and belong to this lead.
+    const [row] = await promiseQuery(
+      pool,
+      `SELECT id, opportunity_doc_entry, from_phone, intent FROM whatsapp_inbound WHERE id = ? LIMIT 1`,
+      [Number(inboundId)],
+    );
+    if (!row) return res.status(404).json({ success: false, message: 'Inbound message not found' });
+    if (Number(row.opportunity_doc_entry) !== oppId) {
+      return res.status(409).json({ success: false, message: 'Inbound message belongs to a different lead' });
+    }
+    if (row.intent === intent) {
+      return res.json({ success: true, intent, unchanged: true });
+    }
+
+    await promiseQuery(pool, `UPDATE whatsapp_inbound SET intent = ? WHERE id = ?`, [intent, row.id]);
+    console.log(`[whatsapp-webhook] reclassify inbound ${row.id} (lead ${oppId}) ${row.intent} → ${intent} by ${req.user?.username || '?'}`);
+
+    // STOP is protective — always apply. Other intents route only when armed.
+    if (intent === 'stop') {
+      await applyStopOptOut(pool, oppId);
+    } else if (INBOUND_ROUTING) {
+      await routeInbound(pool, oppId, intent, row.from_phone);
+    }
+
+    return res.json({ success: true, intent });
+  } catch (err) {
+    console.error('[whatsapp-webhook] reclassify failed:', err.message);
+    return res.status(500).json({ success: false, message: err.message });
+  }
+};
