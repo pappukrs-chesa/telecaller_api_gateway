@@ -61,7 +61,7 @@ export const getPipelineQueue = async (req, res) => {
       const bp = bpMap.get(r.customer_card_code);
       return {
         ...r,
-        customer_name: bp?.cardName || r.customer_name,
+        customer_name: r.customer_name || bp?.cardName,
       };
     });
 
@@ -123,7 +123,7 @@ export const getDripQueue = async (req, res) => {
       const bp = bpMap.get(r.customer_card_code);
       return {
         ...r,
-        customer_name: bp?.cardName || r.customer_name,
+        customer_name: r.customer_name || bp?.cardName,
         phone: bp?.phone || null,
       };
     });
