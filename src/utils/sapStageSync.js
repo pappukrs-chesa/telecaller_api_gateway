@@ -96,3 +96,33 @@ export function pushCloseDateToSap(opportunityDocEntry, closeDate) {
     );
   });
 }
+
+/**
+ * Push a telecaller-entered predicted closing date to SAP — UNGATED (the rep selects
+ * it on every call attempt, so it always pushes when SAP is configured, regardless of
+ * SAP_SYNC_CLOSE_DATE). Awaited by the caller so the attempt response can report
+ * whether SAP accepted it; resolves true on success, false on any SAP error (the
+ * MySQL write is the source of truth and is never blocked).
+ *
+ * @param {number} opportunityDocEntry — SAP Opportunity DocEntry
+ * @param {string} closeDate           — 'YYYY-MM-DD'
+ * @returns {Promise<boolean>}
+ */
+export async function pushPredictedClosingDate(opportunityDocEntry, closeDate) {
+  if (!opportunityDocEntry || !BASE_URL || !closeDate) return false;
+  try {
+    await sapRequest({
+      dbType: TELECALLER_SAP_DB,
+      method: 'patch',
+      url: `${BASE_URL}/SalesOpportunities(${opportunityDocEntry})`,
+      data: { PredictedClosingDate: closeDate },
+    });
+    return true;
+  } catch (err) {
+    console.warn(
+      `[sap-predicted-close] Push failed for opp ${opportunityDocEntry} (date=${closeDate}):`,
+      err.response?.data?.error?.message?.value || err.message,
+    );
+    return false;
+  }
+}

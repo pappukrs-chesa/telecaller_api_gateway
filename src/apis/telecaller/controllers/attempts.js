@@ -8,7 +8,7 @@ import { pushAttemptActivity } from '../../../utils/sapActivitySync.js';
 import { callLogState, validateChain } from '../../../utils/callLogState.js';
 import { withTransaction } from '../../../utils/withTransaction.js';
 import { routeOutcome, NOT_INTERESTED_REASONS } from './routeOutcome.js';
-import { pushStageToSap } from '../../../utils/sapStageSync.js';
+import { pushStageToSap, pushPredictedClosingDate } from '../../../utils/sapStageSync.js';
 
 // Outcome→route dispatcher is gated OFF by default. It requires new request
 // fields (ready_now, not_interested_reason, callback_at) the frontend doesn't
@@ -27,13 +27,22 @@ const VALID_ATTEMPT_TYPES = ['call', 'whatsapp_recovery', 'retry_call'];
 
 export const logAttempt = async (req, res) => {
   const oppId = Number(req.params.id);
-  const { outcome, notes, attempt_type, ready_now, not_interested_reason, callback_at } = req.body || {};
+  const { outcome, notes, attempt_type, ready_now, not_interested_reason, callback_at, predicted_closing_date } = req.body || {};
 
   if (!Number.isInteger(oppId)) {
     return res.status(400).json({ success: false, message: 'Invalid lead id' });
   }
   if (!outcome) {
     return res.status(400).json({ success: false, message: 'outcome is required' });
+  }
+  // Predicted closing date is MANDATORY on every call attempt — the rep must commit
+  // to a projected close, which we push to SAP PredictedClosingDate. Expect
+  // 'YYYY-MM-DD' from the <input type="date">.
+  if (!predicted_closing_date || !/^\d{4}-\d{2}-\d{2}$/.test(predicted_closing_date)) {
+    return res.status(422).json({
+      success: false, error: 'predicted_closing_date_required',
+      message: 'A predicted closing date (YYYY-MM-DD) is required for every call attempt.',
+    });
   }
   // Validate ENUM values up front → clean 422 instead of a raw MySQL 500.
   if (!VALID_OUTCOMES.includes(outcome)) {
@@ -171,12 +180,29 @@ export const logAttempt = async (req, res) => {
       console.warn('[sap-activity] skip (lookup failed):', e.message);
     }
 
+    // Mandatory predicted closing date — persist the latest on the lead, then push
+    // it to SAP PredictedClosingDate directly. The MySQL write is the source of
+    // truth; the awaited SAP push reports back whether Ashva accepted it (it never
+    // blocks/fails the logged attempt — flaky Ashva must not lose a call record).
+    await promiseQuery(
+      req.db.telecaller,
+      `UPDATE lead_extensions SET predicted_closing_date = ? WHERE opportunity_doc_entry = ?`,
+      [predicted_closing_date, oppId],
+    );
+    const predictedCloseSynced = await pushPredictedClosingDate(oppId, predicted_closing_date);
+
     const triggerRecovery = type === 'call' && outcome === 'no_response' && nextNumber >= 4;
 
     res.status(201).json({
       success: true,
       message: 'Attempt logged',
-      data: { attemptNumber: isCallType ? nextNumber : null, triggerRecovery, route: routeResult?.route ?? null },
+      data: {
+        attemptNumber: isCallType ? nextNumber : null,
+        triggerRecovery,
+        route: routeResult?.route ?? null,
+        predictedClosingDate: predicted_closing_date,
+        predictedCloseSynced,
+      },
     });
   } catch (err) {
     if (enumValidationError(res, err)) return;
