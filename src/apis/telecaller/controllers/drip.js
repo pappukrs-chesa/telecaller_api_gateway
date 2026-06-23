@@ -7,8 +7,9 @@
 // That job reads drip_sequence_state rows where next_message_at <= now and
 // status = 'active', calls the WhatsApp client, then advances the index.
 
-import { pushStageToSap } from '../../../utils/sapStageSync.js';
+import { pushStageToSap, pushCloseDateToSap } from '../../../utils/sapStageSync.js';
 import { withTransaction } from '../../../utils/withTransaction.js';
+import { DRIP_CONTENT } from './dripContent.js';
 
 const promiseQuery = (pool, sql, params = []) =>
   new Promise((resolve, reject) => {
@@ -24,6 +25,39 @@ export const TRACK_CADENCE_DAYS = {
   '3_month':       [0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80, 85, 90],
   '6_plus_month':  [0, 14, 28, 42, 56, 70, 84, 98, 112, 126, 140, 154, 168],
 };
+
+// Predicted-closure projection for a drip lead (Issue 4 — "show the projected
+// closing date/stage, updated at every stage"). The track's last cadence offset is
+// the natural completion horizon (1mo=17d / 3mo=90d / 6mo=168d from entry). To keep
+// it accurate as the schedule slips, we anchor the remaining days on the NEXT
+// scheduled touch (next_message_at) rather than the original start — so it
+// re-projects each stage. `stageLabel` is the human label of the current touch from
+// the per-touch content plan (DRIP_CONTENT). Returns null for an unknown track.
+export const projectClosure = (track, startedAt, currentIndex = 0, nextMessageAt = null) => {
+  const cadence = TRACK_CADENCE_DAYS[track];
+  if (!cadence) return null;
+  const total = cadence.length;
+  const idx = Math.min(Math.max(Number(currentIndex) || 0, 0), total);
+  const lastOffset = cadence[total - 1];
+  const DAY = 86_400_000;
+  // Anchor on the next scheduled send when active; fall back to start, then now.
+  const anchor = nextMessageAt ? new Date(nextMessageAt)
+    : startedAt ? new Date(startedAt) : new Date();
+  const projected = idx >= total
+    ? anchor                                                   // track complete
+    : new Date(anchor.getTime() + (lastOffset - cadence[idx]) * DAY);
+  const content = DRIP_CONTENT[track] || [];
+  const stageLabel = idx >= total ? 'Track complete' : (content[idx]?.label || `Touch ${idx + 1}`);
+  return {
+    projectedCompletionAt: projected.toISOString(),
+    stageIndex: idx,
+    totalStages: total,
+    stageLabel,
+  };
+};
+
+// SAP date is 'YYYY-MM-DD'.
+const sapDate = (iso) => (iso ? String(iso).slice(0, 10) : null);
 
 // Maps a lead's timeline bucket (lead_extensions.timeline ENUM — note 3/6 are
 // PLURAL: '1_month','3_months','6_plus_months') to a drip track
@@ -83,7 +117,13 @@ export const enterDripForLead = async (tx, oppId, track, originOutcome = null) =
     `UPDATE lead_extensions SET first_call_route = 'drip_info' WHERE opportunity_doc_entry = ?`,
     [oppId],
   );
-  return { track, originOutcome };
+  // Issue 4 — seed the SAP opportunity's CloseDate with the projected nurture
+  // completion so the SAP sales view reflects the predicted close. Fire-and-forget,
+  // gated by SAP_SYNC_CLOSE_DATE (no-op until enabled at go-live). Covers every
+  // entry path (manual enterDrip + routeOutcome) since both call this helper.
+  const projection = projectClosure(track, new Date(), 0, new Date());
+  if (projection) pushCloseDateToSap(oppId, sapDate(projection.projectedCompletionAt));
+  return { track, originOutcome, projection };
 };
 
 export const enterDrip = async (req, res) => {
@@ -104,7 +144,10 @@ export const enterDrip = async (req, res) => {
 
   try {
     // Manual enter has no originating outcome. Atomic via withTransaction.
-    await withTransaction(req.db.telecaller, (tx) => enterDripForLead(tx, oppId, track, null));
+    const { projection } = await withTransaction(
+      req.db.telecaller,
+      (tx) => enterDripForLead(tx, oppId, track, null),
+    );
 
     // Push drip state to SAP U_CrmStage AFTER commit (non-blocking; never inside
     // the transaction — it's a network call).
@@ -113,7 +156,9 @@ export const enterDrip = async (req, res) => {
     res.status(201).json({
       success: true,
       message: 'Lead entered drip track',
-      data: { opportunityDocEntry: oppId, track },
+      // `projection` powers the FE entry confirmation ("Projected nurture
+      // completion: <date> · Stage 1 of N").
+      data: { opportunityDocEntry: oppId, track, projection },
     });
   } catch (err) {
     console.error('enterDrip error:', err.message);

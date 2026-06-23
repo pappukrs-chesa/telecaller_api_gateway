@@ -25,7 +25,7 @@ import {
 } from '../controllers/queues.js';
 import { getLeadDetail } from '../controllers/leadDetail.js';
 import { listEmployees, listItems, listSources, listStates } from '../controllers/sapRefs.js';
-import { whatsappWebhookVerify, whatsappWebhookHandler, verifyWhatsappSignature, reclassifyInbound } from '../controllers/webhooks.js';
+import { whatsappWebhookVerify, whatsappWebhookHandler, verifyWhatsappSignature, reclassifyInbound, ackInboundReplies } from '../controllers/webhooks.js';
 import {
   createQuotation, getQuotation, updateQuotation,
   getLeadQuotations, getQuotationVersions, syncQuotationToSap,
@@ -152,6 +152,8 @@ router.post('/leads/:id/recovery-whatsapp', phoneVerifiedGate, sendRecoveryWhats
 router.post('/leads/:id/recover-number', recoverNumber);
 // Manual classifier override for an inbound WhatsApp reply (P6.14).
 router.post('/leads/:id/reclassify', reclassifyInbound);
+// Mark a lead's inbound replies as read — clears the "Replied" badge (Issue 3).
+router.post('/leads/:id/replies/ack', ackInboundReplies);
 router.post('/drip/enter/:id', phoneVerifiedGate, qualificationGate, enterDrip);
 router.post('/drip/exit/:id', phoneVerifiedGate, exitDrip);
 

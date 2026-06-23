@@ -10,6 +10,7 @@
 // frontend repository layer can drop its mock fixtures without remapping.
 
 import { getBpBatch } from '../../../utils/sapBpCache.js';
+import { projectClosure } from './drip.js';
 
 const promiseQuery = (pool, sql, params = []) =>
   new Promise((resolve, reject) => {
@@ -17,6 +18,21 @@ const promiseQuery = (pool, sql, params = []) =>
   });
 
 const IDLE_DAYS = Number(process.env.IDLE_THRESHOLD_DAYS) || 14;
+
+// Issue 3 — reply-indicator columns for a queue row. Correlated subqueries on
+// whatsapp_inbound expose whether the lead has an UNREAD reply (acknowledged_at
+// IS NULL), the latest reply text/intent, and when it arrived — so the FE can show
+// a "Replied" badge + snippet on the list without an extra round-trip. `oppCol` is
+// a trusted column reference (e.g. 'le.opportunity_doc_entry'), never user input.
+const replyFields = (oppCol) => `
+         (SELECT EXISTS(SELECT 1 FROM whatsapp_inbound wi
+            WHERE wi.opportunity_doc_entry = ${oppCol} AND wi.acknowledged_at IS NULL)) AS has_unread_reply,
+         (SELECT MAX(wi.received_at) FROM whatsapp_inbound wi
+            WHERE wi.opportunity_doc_entry = ${oppCol}) AS last_inbound_at,
+         (SELECT wi.body FROM whatsapp_inbound wi
+            WHERE wi.opportunity_doc_entry = ${oppCol} ORDER BY wi.received_at DESC LIMIT 1) AS last_inbound_body,
+         (SELECT wi.intent FROM whatsapp_inbound wi
+            WHERE wi.opportunity_doc_entry = ${oppCol} ORDER BY wi.received_at DESC LIMIT 1) AS last_inbound_intent`;
 
 export const getPipelineQueue = async (req, res) => {
   try {
@@ -44,7 +60,8 @@ export const getPipelineQueue = async (req, res) => {
          (
            SELECT MAX(la.attempted_at) FROM lead_attempts la
            WHERE la.opportunity_doc_entry = le.opportunity_doc_entry
-         ) AS last_attempt_time
+         ) AS last_attempt_time,
+${replyFields('le.opportunity_doc_entry')}
        FROM lead_extensions le
        WHERE le.assigned_to = ?
          AND le.stage NOT IN ('won','lost','closed_won','closed_lost','dormant','archived','physical_meeting_scheduled')
@@ -78,8 +95,11 @@ export const getNoResponseQueue = async (req, res) => {
       `SELECT
          le.opportunity_doc_entry AS id,
          le.equipment_interest    AS equipment,
+         le.customer_name,
+         le.phone,
          COUNT(la.id)             AS attempts,
-         MAX(la.attempted_at)     AS last_attempt
+         MAX(la.attempted_at)     AS last_attempt,
+${replyFields('le.opportunity_doc_entry')}
        FROM lead_extensions le
        JOIN lead_attempts la ON la.opportunity_doc_entry = le.opportunity_doc_entry
        WHERE la.attempt_type IN ('call','retry_call')
@@ -104,11 +124,13 @@ export const getDripQueue = async (req, res) => {
          d.opportunity_doc_entry AS id,
          d.track,
          d.current_message_index AS messages_sent,
+         d.started_at,
          d.next_message_at,
          d.last_message_sent_at  AS last_engagement,
          le.equipment_interest   AS equipment,
          le.customer_name        AS customer_name,
-         le.customer_card_code
+         le.customer_card_code,
+${replyFields('d.opportunity_doc_entry')}
        FROM drip_sequence_state d
        JOIN lead_extensions le ON le.opportunity_doc_entry = d.opportunity_doc_entry
        WHERE d.status = 'active'
@@ -121,10 +143,13 @@ export const getDripQueue = async (req, res) => {
 
     const enriched = rows.map(r => {
       const bp = bpMap.get(r.customer_card_code);
+      // Issue 4 — projected completion + current stage for the queue row.
+      const projection = projectClosure(r.track, r.started_at, r.messages_sent, r.next_message_at);
       return {
         ...r,
         customer_name: r.customer_name || bp?.cardName,
         phone: bp?.phone || null,
+        projection,
       };
     });
 
@@ -141,8 +166,11 @@ export const getIdleQueue = async (req, res) => {
       `SELECT
          le.opportunity_doc_entry AS id,
          le.equipment_interest    AS equipment,
+         le.customer_name,
+         le.phone,
          DATEDIFF(NOW(), COALESCE(MAX(la.attempted_at), le.updated_at)) AS idle_days,
-         COALESCE(MAX(la.attempted_at), le.updated_at) AS last_activity
+         COALESCE(MAX(la.attempted_at), le.updated_at) AS last_activity,
+${replyFields('le.opportunity_doc_entry')}
        FROM lead_extensions le
        LEFT JOIN lead_attempts la ON la.opportunity_doc_entry = le.opportunity_doc_entry
        WHERE le.assigned_to = ?
@@ -228,7 +256,9 @@ export const getCallingQueue = async (req, res) => {
       req.db.telecaller,
       `SELECT cn.opportunity_doc_entry AS id, cn.reason, cn.scheduled_at, cn.slot, cn.status,
               COALESCE(cn.assigned_to, le.assigned_to) AS assigned_to,
-              le.equipment_interest AS equipment, le.phone, le.whatsapp_number, le.customer_card_code
+              le.equipment_interest AS equipment, le.phone, le.whatsapp_number, le.customer_card_code,
+              le.customer_name,
+${replyFields('cn.opportunity_doc_entry')}
        FROM call_nudges cn
        JOIN lead_extensions le ON le.opportunity_doc_entry = cn.opportunity_doc_entry
        WHERE cn.status = 'pending'
@@ -247,8 +277,13 @@ export const getCallingQueue = async (req, res) => {
       return {
         id: r.id, reason: r.reason, scheduled_at: r.scheduled_at, slot: r.slot, status: r.status,
         assigned_to: r.assigned_to, equipment: r.equipment,
+        customer_name: r.customer_name || bp?.cardName || null,
         phone: r.phone || bp?.phone || '',
         whatsapp_number: r.whatsapp_number || null,
+        has_unread_reply: !!r.has_unread_reply,
+        last_inbound_at: r.last_inbound_at,
+        last_inbound_body: r.last_inbound_body,
+        last_inbound_intent: r.last_inbound_intent,
       };
     });
     res.json({ success: true, data: enriched });

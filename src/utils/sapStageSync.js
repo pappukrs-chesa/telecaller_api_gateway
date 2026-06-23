@@ -17,6 +17,11 @@ const BASE_URL = process.env.BASE_URL;
 // ... is invalid") so even ClosingPercentage fails to sync. Set SAP_SYNC_UDFS=true
 // once the UDFs are created.
 const SYNC_UDFS = process.env.SAP_SYNC_UDFS === 'true';
+// Issue 4 — push the drip lead's projected completion date to the SAP opportunity's
+// standard CloseDate field. Default OFF (same caution as SAP_SYNC_UDFS): enable
+// SAP_SYNC_CLOSE_DATE=true at go-live once a one-time read probe has confirmed
+// CloseDate is present/writable on Ashva's SalesOpportunities entity.
+const SYNC_CLOSE_DATE = process.env.SAP_SYNC_CLOSE_DATE === 'true';
 
 // CRM stage → SAP SalesProbability (header field).
 // StageKey lives on SalesOpportunitiesLines — we don't rewrite lines here.
@@ -61,6 +66,30 @@ export function pushStageToSap(opportunityDocEntry, stage) {
   }).catch((err) => {
     console.warn(
       `[sap-stage] Push failed for opp ${opportunityDocEntry} (stage=${stage}):`,
+      err.response?.data?.error?.message?.value || err.message,
+    );
+  });
+}
+
+/**
+ * Push the projected nurture-completion date to SAP SalesOpportunities.CloseDate —
+ * fire-and-forget. No-op unless BASE_URL is configured AND SAP_SYNC_CLOSE_DATE=true,
+ * so it can never break the committed MySQL state and stays inert until enabled.
+ *
+ * @param {number} opportunityDocEntry — SAP Opportunity DocEntry
+ * @param {string} closeDate           — 'YYYY-MM-DD'
+ */
+export function pushCloseDateToSap(opportunityDocEntry, closeDate) {
+  if (!opportunityDocEntry || !BASE_URL || !SYNC_CLOSE_DATE || !closeDate) return;
+
+  sapRequest({
+    dbType: TELECALLER_SAP_DB,
+    method: 'patch',
+    url: `${BASE_URL}/SalesOpportunities(${opportunityDocEntry})`,
+    data: { CloseDate: closeDate },
+  }).catch((err) => {
+    console.warn(
+      `[sap-closedate] Push failed for opp ${opportunityDocEntry} (date=${closeDate}):`,
       err.response?.data?.error?.message?.value || err.message,
     );
   });

@@ -9,6 +9,7 @@
 // Falls back to MySQL values if SAP is unavailable.
 
 import { getBpFromSap } from '../../../utils/sapBpCache.js';
+import { projectClosure } from './drip.js';
 
 const promiseQuery = (pool, sql, params = []) =>
   new Promise((resolve, reject) => {
@@ -86,6 +87,18 @@ export const getLeadDetail = async (req, res) => {
     ]),
     ]);
 
+    // Issue 4 — attach the projected nurture completion + current stage so the
+    // Drip tab can show the predicted closure and the full end-to-end sequence.
+    const dripRow = drip[0] || null;
+    const dripWithProjection = dripRow
+      ? {
+          ...dripRow,
+          projection: dripRow.status === 'active'
+            ? projectClosure(dripRow.track, dripRow.started_at, dripRow.current_message_index, dripRow.next_message_at)
+            : null,
+        }
+      : null;
+
     res.json({
       success: true,
       data: {
@@ -101,7 +114,7 @@ export const getLeadDetail = async (req, res) => {
           city:          extension.city             || sapBp?.city   || null,
         },
         attempts,
-        drip: drip[0] || null,
+        drip: dripWithProjection,
         meetings,
         whatsapp,
         quotations,

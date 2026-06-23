@@ -7,7 +7,8 @@
 //
 // Designed to run as a BullMQ repeatable job (every 5 minutes).
 
-import { TRACK_CADENCE_DAYS } from '../../apis/telecaller/controllers/drip.js';
+import { TRACK_CADENCE_DAYS, projectClosure } from '../../apis/telecaller/controllers/drip.js';
+import { pushCloseDateToSap } from '../../utils/sapStageSync.js';
 import { sendWhatsAppTemplate } from '../../utils/whatsappClient.js';
 import { databases } from '../../middleware/mysqlMiddleware.js';
 import { scheduleCallNudge, SLOT_TIME } from '../../apis/telecaller/controllers/firstContact.js';
@@ -244,6 +245,11 @@ export default async function processDripMessages(job) {
          WHERE id = ?`,
         [nextIndex, nextDayOffset, row.id],
       );
+      // Issue 4 — re-project the closure date from the newly-scheduled next touch
+      // and push it to SAP CloseDate, so the predicted close updates at every stage.
+      const nextAt = new Date(Date.now() + nextDayOffset * 86_400_000);
+      const projection = projectClosure(row.track, null, nextIndex, nextAt);
+      if (projection) pushCloseDateToSap(row.opportunity_doc_entry, projection.projectedCompletionAt.slice(0, 10));
     }
   }
 

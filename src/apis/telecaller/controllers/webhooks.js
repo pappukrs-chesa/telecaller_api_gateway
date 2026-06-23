@@ -472,3 +472,23 @@ export const reclassifyInbound = async (req, res) => {
     return res.status(500).json({ success: false, message: err.message });
   }
 };
+
+// Issue 3 — mark a lead's inbound replies as read. Called when the rep opens the
+// lead's Replies tab; clears the "Replied" unread badge across the queues by
+// stamping acknowledged_at on every still-unread inbound for the opportunity.
+export const ackInboundReplies = async (req, res) => {
+  const oppId = Number(req.params.id);
+  if (!Number.isFinite(oppId)) return res.status(400).json({ success: false, message: 'Bad lead id' });
+  try {
+    const result = await promiseQuery(
+      req.db.telecaller,
+      `UPDATE whatsapp_inbound SET acknowledged_at = NOW()
+       WHERE opportunity_doc_entry = ? AND acknowledged_at IS NULL`,
+      [oppId],
+    );
+    return res.json({ success: true, acknowledged: result.affectedRows || 0 });
+  } catch (err) {
+    console.error('[whatsapp-webhook] ack replies failed:', err.message);
+    return res.status(500).json({ success: false, message: err.message });
+  }
+};
