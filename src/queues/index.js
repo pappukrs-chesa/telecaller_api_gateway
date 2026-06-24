@@ -26,6 +26,9 @@ export const firstContactQueue = new Queue('first-contact', redisConfig);
 export const wrongNumberQueue = new Queue('wrong-number-timeout', redisConfig);
 export const retouchQueue = new Queue('retouch', redisConfig);
 export const reconciliationQueue = new Queue('reconciliation', redisConfig);
+// Amendment 2 (Phase 1) — retry queue for idempotent SAP-native writes that failed a
+// transient Ashva flake (activity log, drip projected-close, background stage syncs).
+export const sapWriteRetryQueue = new Queue('sap-write-retry', redisConfig);
 
 /**
  * Safe job enqueue — only adds if Redis is ready.
@@ -42,6 +45,23 @@ export async function safeAdd(queue, jobName, data, opts = {}) {
     console.error(`[Queue] Failed to enqueue ${queue.name}:${jobName}:`, err.message);
     return null;
   }
+}
+
+/**
+ * Enqueue an idempotent SAP-native write for background retry with exponential
+ * backoff. Controllers call this when an awaited write fails but the operation is safe
+ * to repeat (activity log, drip projected-close). Interactive writes do NOT use this —
+ * they hard-fail to the rep (decision #6). No-op when Redis is down.
+ *
+ * @param {object} data { kind:'stage'|'predictedClose'|'ownership', oppId, ... }
+ */
+export async function enqueueSapWriteRetry(data) {
+  return safeAdd(sapWriteRetryQueue, `sap-retry-${data?.kind || 'unknown'}`, data, {
+    attempts: 5,
+    backoff: { type: 'exponential', delay: 30 * 1000 }, // 30s, 1m, 2m, 4m, 8m
+    removeOnComplete: 200,
+    removeOnFail: 200,
+  });
 }
 
 /**
@@ -157,7 +177,13 @@ export async function startWorkers() {
       removeOnFail: 10,
     });
 
-    console.log('[Queue] Workers started: drip-messages (every 5m), sla-alerts (every 2m), followup-tasks, idle-scanner (daily), reactivation-scanner (daily), notifications, sap-lead-ingest (daily 06:00), first-contact (every 5m), wrong-number-timeout (daily), retouch (daily), reconciliation (daily)');
+    // SAP write-retry worker — drains idempotent SAP writes that failed a transient
+    // Ashva flake (Amendment 2 P1). No repeatable job; controllers enqueue on demand
+    // via enqueueSapWriteRetry(). BullMQ handles the per-job exponential backoff.
+    const { default: processSapWriteRetry } = await import('./processors/sapWriteRetry.processor.js');
+    new Worker('sap-write-retry', processSapWriteRetry, redisConfig.connection ? redisConfig : { connection: redisConfig.connection });
+
+    console.log('[Queue] Workers started: drip-messages (every 5m), sla-alerts (every 2m), followup-tasks, idle-scanner (daily), reactivation-scanner (daily), notifications, sap-lead-ingest (daily 06:00), first-contact (every 5m), wrong-number-timeout (daily), retouch (daily), reconciliation (daily), sap-write-retry (on-demand)');
   } catch (err) {
     console.error('[Queue] Failed to start workers:', err.message);
   }

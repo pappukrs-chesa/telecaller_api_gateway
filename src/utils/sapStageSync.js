@@ -43,33 +43,44 @@ const STAGE_PROBABILITY = {
 };
 
 /**
- * Push stage change to SAP SalesOpportunities — fire-and-forget.
- * Updates SalesProbability + U_CrmStage UDF in a single PATCH.
+ * Push stage change to SAP SalesOpportunities. Updates SalesProbability + U_CrmStage
+ * UDF in a single PATCH.
+ *
+ * Amendment 2 (Phase 1): this is now AWAITABLE and returns whether SAP accepted the
+ * write. It is still safe to call un-awaited (legacy fire-and-forget callers): the
+ * returned promise resolves false on failure and never rejects, so an un-awaited call
+ * can't crash the request. Callers that want write-through semantics should `await`
+ * the boolean and surface `sapSynced` to the rep.
  *
  * @param {number} opportunityDocEntry — SAP Opportunity DocEntry
  * @param {string} stage              — CRM stage string
+ * @returns {Promise<boolean>}
  */
-export function pushStageToSap(opportunityDocEntry, stage) {
-  if (!opportunityDocEntry || !BASE_URL) return;
+export async function pushStageToSap(opportunityDocEntry, stage) {
+  if (!opportunityDocEntry || !BASE_URL) return false;
 
   const probability = STAGE_PROBABILITY[stage];
   const payload = {
     ...(SYNC_UDFS ? { U_CrmStage: stage } : {}),
     ...(probability !== undefined ? { ClosingPercentage: probability } : {}),
   };
-  if (Object.keys(payload).length === 0) return;
+  if (Object.keys(payload).length === 0) return false;
 
-  sapRequest({
-    dbType: TELECALLER_SAP_DB,
-    method: 'patch',
-    url: `${BASE_URL}/SalesOpportunities(${opportunityDocEntry})`,
-    data: payload,
-  }).catch((err) => {
+  try {
+    await sapRequest({
+      dbType: TELECALLER_SAP_DB,
+      method: 'patch',
+      url: `${BASE_URL}/SalesOpportunities(${opportunityDocEntry})`,
+      data: payload,
+    });
+    return true;
+  } catch (err) {
     console.warn(
       `[sap-stage] Push failed for opp ${opportunityDocEntry} (stage=${stage}):`,
       err.response?.data?.error?.message?.value || err.message,
     );
-  });
+    return false;
+  }
 }
 
 /**
@@ -81,20 +92,24 @@ export function pushStageToSap(opportunityDocEntry, stage) {
  * @param {number} opportunityDocEntry — SAP Opportunity DocEntry
  * @param {string} closeDate           — 'YYYY-MM-DD'
  */
-export function pushCloseDateToSap(opportunityDocEntry, closeDate) {
-  if (!opportunityDocEntry || !BASE_URL || !SYNC_CLOSE_DATE || !closeDate) return;
+export async function pushCloseDateToSap(opportunityDocEntry, closeDate) {
+  if (!opportunityDocEntry || !BASE_URL || !SYNC_CLOSE_DATE || !closeDate) return false;
 
-  sapRequest({
-    dbType: TELECALLER_SAP_DB,
-    method: 'patch',
-    url: `${BASE_URL}/SalesOpportunities(${opportunityDocEntry})`,
-    data: { PredictedClosingDate: closeDate },
-  }).catch((err) => {
+  try {
+    await sapRequest({
+      dbType: TELECALLER_SAP_DB,
+      method: 'patch',
+      url: `${BASE_URL}/SalesOpportunities(${opportunityDocEntry})`,
+      data: { PredictedClosingDate: closeDate },
+    });
+    return true;
+  } catch (err) {
     console.warn(
       `[sap-closedate] Push failed for opp ${opportunityDocEntry} (PredictedClosingDate=${closeDate}):`,
       err.response?.data?.error?.message?.value || err.message,
     );
-  });
+    return false;
+  }
 }
 
 /**

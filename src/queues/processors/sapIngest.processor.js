@@ -11,6 +11,12 @@
 //
 // After ingest, lead sits at stage='new' and appears in the telecaller's
 // pipeline queue for the first call attempt.
+//
+// Amendment 2 (decision #1): this is DISCOVERY-ONLY. It INSERTs skeleton rows for
+// newly-found opportunities and NEVER updates an existing lead's stage/probability —
+// stage is SAP-native and read live (see services/sapOpportunity.js). The stage='new'
+// written here is only the initial seed of the MySQL last-known cache, not an
+// authoritative sync. Do not add an UPDATE-stage path here.
 
 import { databases } from '../../middleware/mysqlMiddleware.js';
 import { sapRequest } from '../../utils/SapLogin.js';

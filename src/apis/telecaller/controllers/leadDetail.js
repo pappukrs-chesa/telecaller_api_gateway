@@ -10,6 +10,7 @@
 
 import { getBpFromSap } from '../../../utils/sapBpCache.js';
 import { projectClosure } from './drip.js';
+import * as sapOpportunity from '../../../services/sapOpportunity.js';
 
 const promiseQuery = (pool, sql, params = []) =>
   new Promise((resolve, reject) => {
@@ -37,8 +38,15 @@ export const getLeadDetail = async (req, res) => {
     // slow live BP fetch entirely and the page loads instantly. Legacy leads
     // with no local contact still get best-effort SAP enrichment.
     const needsSapEnrichment = !(extension.phone && extension.city);
-    const [sapBp, [attempts, drip, meetings, whatsapp, quotations, inbound, firstContact]] = await Promise.all([
+    // Amendment 2 (decision #1): stage + predicted-close are SAP-native — read them
+    // LIVE so the dashboard never shows a stale stage. Decision #6: on a SAP outage we
+    // fall back to the MySQL last-known cache (catch → null) so the lead stays viewable.
+    const [sapBp, sapOpp, [attempts, drip, meetings, whatsapp, quotations, inbound, firstContact]] = await Promise.all([
       needsSapEnrichment ? getBpFromSap(extension.customer_card_code) : Promise.resolve(null),
+      sapOpportunity.read(oppId).catch((err) => {
+        console.warn(`[lead-detail] live SAP read failed for opp ${oppId} (using cache):`, err.reason || err.message);
+        return null;
+      }),
       Promise.all([
       promiseQuery(
         req.db.telecaller,
@@ -112,7 +120,14 @@ export const getLeadDetail = async (req, res) => {
           phone2:        extension.whatsapp_number  || sapBp?.phone2 || null,
           email:         extension.email            || sapBp?.email  || null,
           city:          extension.city             || sapBp?.city   || null,
+          // SAP-native, live-read (decision #1). When the live read succeeds these
+          // win over the MySQL cache; on outage we keep the cached column values.
+          stage:                  sapOpp?.stage                ?? extension.stage,
+          predicted_closing_date: sapOpp?.predictedClosingDate ?? extension.predicted_closing_date,
+          closing_percentage:     sapOpp?.closingPercentage    ?? null,
         },
+        // Tells the FE whether the SAP-native fields above are live or last-known cache.
+        sapLive: !!sapOpp,
         attempts,
         drip: dripWithProjection,
         meetings,

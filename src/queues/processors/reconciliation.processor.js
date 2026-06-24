@@ -9,6 +9,13 @@
 // opted-out. A drip row parked as 'exited_manual' counts as terminal-pending (the lead is
 // deliberately held), so it is NOT an orphan — hence the drip test covers status IN
 // ('active','exited_manual').
+//
+// Amendment 2 (decision #1) note: `le.stage` is now the MySQL last-known cache of the
+// SAP-native stage (kept fresh by write-through on every dashboard stage change). This
+// daily background scan reads the cache deliberately — a live per-lead SAP read across
+// hundreds of rows is not viable, and terminal states (closed/archived) are exactly
+// what write-through mirrors to the cache. This is an accepted eventual-consistency
+// boundary; worst case is one idempotent (weekly-deduped) notification.
 
 import { databases } from '../../middleware/mysqlMiddleware.js';
 import { recordTick } from '../../utils/engineMetrics.js';
