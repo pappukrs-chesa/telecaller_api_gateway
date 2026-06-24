@@ -37,6 +37,9 @@ export const phoneVerifiedGate = (req, res, next) => {
 // meeting. `timeline` is required too (P1.4): the drip track is derived from it,
 // so a lead with timeline=NULL would resolve to an undefined track and 422 at
 // drip entry — block it at the gate instead.
+// Amendment 2 (Theme 3): the gate now enforces the FULL union qualification bar —
+// previously it missed purchase_type_class and the route. `first_call_route` is checked
+// specially because its default 'pending' is truthy but means "no route decided yet".
 const REQUIRED_QUAL_FIELDS = [
   'decision_maker',
   'dentist_type',
@@ -45,6 +48,7 @@ const REQUIRED_QUAL_FIELDS = [
   'funding_method',
   'competitor_evaluated',
   'timeline',
+  'purchase_type_class',
 ];
 
 export const qualificationGate = (req, res, next) => {
@@ -52,7 +56,7 @@ export const qualificationGate = (req, res, next) => {
   if (!Number.isInteger(oppId)) {
     return res.status(400).json({ success: false, message: 'Invalid lead id' });
   }
-  const sql = `SELECT ${REQUIRED_QUAL_FIELDS.join(',')}
+  const sql = `SELECT ${REQUIRED_QUAL_FIELDS.join(',')}, first_call_route
                FROM lead_extensions WHERE opportunity_doc_entry = ? LIMIT 1`;
   req.db.telecaller.query(sql, [oppId], (err, rows) => {
     if (err) {
@@ -62,11 +66,13 @@ export const qualificationGate = (req, res, next) => {
       return res.status(404).json({ success: false, message: 'Lead not found' });
     }
     const missing = REQUIRED_QUAL_FIELDS.filter((f) => !rows[0][f]);
+    // Route is "decided" only when it's set AND not the default 'pending'.
+    if (!rows[0].first_call_route || rows[0].first_call_route === 'pending') missing.push('route');
     if (missing.length) {
       return res.status(400).json({
         success: false,
         error: 'qualification_incomplete',
-        message: 'Qualification incomplete — all 6 fields required before stage transition',
+        message: 'Qualification incomplete — all qualification fields (incl. route) required before stage transition',
         missingFields: missing,
       });
     }

@@ -12,6 +12,10 @@ import { sendMeetingEmail } from '../../../utils/meetingEmail.js';
 import { sendMeetingWhatsApp } from '../../../utils/meetingWhatsapp.js';
 import { getBpFromSap } from '../../../utils/sapBpCache.js';
 import { createZoomMeeting } from '../../../utils/zoomClient.js';
+import { sapRequest } from '../../../utils/SapLogin.js';
+import { TELECALLER_SAP_DB } from '../../../config/apiConfigSetup.js';
+import { performHandover } from '../../../utils/salesHandover.js';
+import { createDesignerFeeLink, DESIGNER_FEE_AMOUNT } from '../../../services/paymentLink.js';
 
 const promiseQuery = (pool, sql, params = []) =>
   new Promise((resolve, reject) => {
@@ -339,63 +343,79 @@ export const confirmDecisionTimeline = async (req, res) => {
   }
 };
 
-// Round-robin salesperson picker — Track1 §8 Day 5 fallback strategy.
-// Real territory logic lands in Week 2; for now pick whoever has the
-// fewest active assignments.
-const pickSalesperson = async (db) => {
-  const rows = await promiseQuery(
-    db,
-    `SELECT assigned_to, COUNT(*) AS lead_count
-       FROM lead_extensions
-      WHERE stage NOT IN ('won','lost','closed_won','closed_lost','dormant','archived')
-        AND assigned_to LIKE 'sales:%'
-   GROUP BY assigned_to
-   ORDER BY lead_count ASC
-      LIMIT 1`,
-  );
-  return rows[0]?.assigned_to || 'sales:unassigned';
-};
-
+// POST /leads/:id/physical-meeting/schedule
+// Amendment 2 (Theme 7/9): the rep names the SALES EMPLOYEE on the same screen and
+// reconfirms the address; booking fires the AUTOMATIC handover to that named employee
+// (real SAP ownership write — no more round-robin synthetic owner). Gated by
+// qualificationGate (full union bar) + address reconfirm.
 export const schedulePhysicalMeeting = async (req, res) => {
   const oppId = Number(req.params.id);
   if (!Number.isInteger(oppId)) {
     return res.status(400).json({ success: false, message: 'Invalid lead id' });
   }
 
-  const { meetingAt, location, extraEmails } = req.body || {};
+  const { meetingAt, location, address, salesUsername, extraEmails } = req.body || {};
   if (!meetingAt || !location) {
     return res.status(422).json({ success: false, message: 'meetingAt and location are required' });
+  }
+  if (!salesUsername) {
+    return res.status(422).json({ success: false, message: 'salesUsername is required — name the sales employee for this meeting' });
+  }
+  if (!address) {
+    return res.status(422).json({ success: false, message: 'address is required — reconfirm the lead address before booking' });
   }
   if (Number.isNaN(new Date(meetingAt).getTime())) {
     return res.status(422).json({ success: false, message: 'meetingAt is not a valid date/time' });
   }
 
   try {
-    const salesperson = await pickSalesperson(req.db.telecaller);
+    // Reconfirm the address: persist it + stamp address_reconfirmed_at, and write it
+    // through to the SAP BusinessPartner (best-effort).
+    const [pre] = await promiseQuery(
+      req.db.telecaller,
+      'SELECT customer_card_code FROM lead_extensions WHERE opportunity_doc_entry = ? LIMIT 1',
+      [oppId],
+    );
+    if (!pre) return res.status(404).json({ success: false, message: 'Lead not found' });
 
+    await promiseQuery(
+      req.db.telecaller,
+      'UPDATE lead_extensions SET address = ?, address_reconfirmed_at = NOW() WHERE opportunity_doc_entry = ?',
+      [address, oppId],
+    );
+    if (BASE_URL && pre.customer_card_code) {
+      sapRequest({
+        dbType: TELECALLER_SAP_DB, method: 'patch',
+        url: `${BASE_URL}/BusinessPartners('${pre.customer_card_code}')`,
+        data: { Address: address },
+      }).catch((e) => console.warn('[physical-meeting] BP address patch failed:', e.response?.data?.error?.message?.value || e.message));
+    }
+
+    // Insert the meeting record with the REAL sales username.
     const result = await promiseQuery(
       req.db.telecaller,
       `INSERT INTO meeting_records
          (opportunity_doc_entry, meeting_type, meeting_at, location,
           scheduled_by, assigned_salesperson, sla_timer_starts_at)
        VALUES (?, 'physical', ?, ?, ?, ?, NOW())`,
-      [oppId, new Date(meetingAt), location, req.user?.username || 'unknown', salesperson],
+      [oppId, new Date(meetingAt), location, req.user?.username || 'unknown', salesUsername],
     );
 
-    // Handoff event — flips ownership and stage in lead_extensions.
-    // Track 2's manager-notify queue (when wired) will pick this up by
-    // polling lead_extensions.handed_off_at IS NOT NULL.
+    // AUTOMATIC handover to the named sales employee — real SAP ownership write
+    // (awaited). Stage becomes physical_meeting_scheduled (owned by sales).
+    const handover = await performHandover(req.db.telecaller, {
+      oppId, salesUsername, fromUser: req.user?.username, stage: 'physical_meeting_scheduled',
+    });
+    if (!handover.ok) {
+      return res.status(handover.status).json({ success: false, message: handover.message });
+    }
+
+    // first_call_route reflects the physical-meeting decision.
     await promiseQuery(
       req.db.telecaller,
-      `UPDATE lead_extensions SET
-         handoff_from = assigned_to,
-         assigned_to = ?,
-         stage = 'physical_meeting_scheduled',
-         first_call_route = 'physical_meeting',
-         handed_off_at = NOW()
-       WHERE opportunity_doc_entry = ?`,
-      [salesperson, oppId],
-    );
+      `UPDATE lead_extensions SET first_call_route = 'physical_meeting' WHERE opportunity_doc_entry = ?`,
+      [oppId],
+    ).catch(() => {});
 
     // P3.4 — booking a physical meeting exits any active drip so a converting lead
     // stops receiving nurture touches.
@@ -406,9 +426,6 @@ export const schedulePhysicalMeeting = async (req, res) => {
         WHERE opportunity_doc_entry = ? AND status = 'active'`,
       [oppId],
     );
-
-    // Push stage transition to SAP (non-blocking)
-    pushStageToSap(oppId, 'physical_meeting_scheduled');
 
     // Send meeting notification emails (non-blocking)
     const [leadRow] = await promiseQuery(
@@ -443,15 +460,103 @@ export const schedulePhysicalMeeting = async (req, res) => {
 
     res.status(201).json({
       success: true,
-      message: 'Physical meeting scheduled — handoff fired',
+      message: handover.sapSynced
+        ? 'Physical meeting scheduled — handed to sales'
+        : 'Physical meeting scheduled — SAP ownership assignment failed, retry later',
       data: {
         meetingId: result.insertId,
-        assignedSalesperson: salesperson,
+        assignedSalesperson: salesUsername,
+        sapSynced: handover.sapSynced,
         event: 'lead.handoff_to_sales',
       },
     });
   } catch (err) {
     console.error('schedulePhysicalMeeting error:', err.message);
+    res.status(500).json({ success: false, message: err.message });
+  }
+};
+
+// PUT /api/telecaller/meetings/:meetingId/zoom-outcome
+// Amendment 2 (Theme 8): during/after the Zoom the rep edits THAT call-log row with the
+// outcome + notes (and, later, a design-fee payment link). This is an EDIT — it must NOT
+// re-trigger the stage transition or re-send the meeting notifications. It only updates
+// the meeting row's design-fee fields + outcome notes. The actual stage move stays with
+// the original booking (scheduleZoomMeeting) and a future paid-link confirmation.
+export const updateZoomOutcome = async (req, res) => {
+  const meetingId = Number(req.params.meetingId);
+  if (!Number.isInteger(meetingId)) {
+    return res.status(400).json({ success: false, message: 'Invalid meeting id' });
+  }
+  const { outcome_notes, design_fee_discussed, design_fee_paid, design_fee_declined } = req.body || {};
+
+  try {
+    const [meeting] = await promiseQuery(
+      req.db.telecaller,
+      `SELECT id FROM meeting_records WHERE id = ? AND meeting_type = 'zoom'`,
+      [meetingId],
+    );
+    if (!meeting) return res.status(404).json({ success: false, message: 'Zoom meeting not found' });
+
+    const sets = ['outcome_recorded_at = NOW()'];
+    const params = [];
+    if (outcome_notes !== undefined) { sets.push('outcome_notes = ?'); params.push(outcome_notes || null); }
+    if (design_fee_discussed !== undefined) { sets.push('design_fee_discussed = ?'); params.push(truthy(design_fee_discussed)); }
+    if (design_fee_paid !== undefined) { sets.push('design_fee_paid = ?'); params.push(truthy(design_fee_paid)); }
+    if (design_fee_declined !== undefined) { sets.push('design_fee_declined = ?'); params.push(truthy(design_fee_declined)); }
+
+    await promiseQuery(
+      req.db.telecaller,
+      `UPDATE meeting_records SET ${sets.join(', ')} WHERE id = ?`,
+      [...params, meetingId],
+    );
+
+    res.json({ success: true, message: 'Zoom outcome updated', data: { meetingId } });
+  } catch (err) {
+    console.error('updateZoomOutcome error:', err.message);
+    res.status(500).json({ success: false, message: err.message });
+  }
+};
+
+// POST /api/telecaller/meetings/:meetingId/design-fee-link
+// Amendment 2 (Theme 8) — "send the ₹5,000 designer-fee payment link." Goes through the
+// pluggable payment SEAM (services/paymentLink.js). No real provider is wired (decision
+// #5): the stub returns a placeholder + `enabled:false`, and we record the attempt on
+// the meeting row (status 'link_sent', ref/url) so the flow exists end-to-end and a
+// provider can be dropped in later without touching this endpoint.
+export const sendDesignerFeeLink = async (req, res) => {
+  const meetingId = Number(req.params.meetingId);
+  if (!Number.isInteger(meetingId)) {
+    return res.status(400).json({ success: false, message: 'Invalid meeting id' });
+  }
+  try {
+    const [meeting] = await promiseQuery(
+      req.db.telecaller,
+      `SELECT id, opportunity_doc_entry FROM meeting_records WHERE id = ? AND meeting_type = 'zoom'`,
+      [meetingId],
+    );
+    if (!meeting) return res.status(404).json({ success: false, message: 'Zoom meeting not found' });
+
+    const link = await createDesignerFeeLink(meeting.opportunity_doc_entry, { amount: DESIGNER_FEE_AMOUNT });
+
+    await promiseQuery(
+      req.db.telecaller,
+      `UPDATE meeting_records
+          SET design_fee_payment_status = 'link_sent',
+              design_fee_payment_link_url = ?,
+              design_fee_payment_ref = ?
+        WHERE id = ?`,
+      [link.url, link.ref, meetingId],
+    );
+
+    res.json({
+      success: true,
+      message: link.enabled
+        ? `Design-fee link (₹${DESIGNER_FEE_AMOUNT}) generated`
+        : `Payment provider not enabled — recorded a placeholder link (₹${DESIGNER_FEE_AMOUNT})`,
+      data: { meetingId, amount: DESIGNER_FEE_AMOUNT, url: link.url, ref: link.ref, provider: link.provider, enabled: link.enabled },
+    });
+  } catch (err) {
+    console.error('sendDesignerFeeLink error:', err.message);
     res.status(500).json({ success: false, message: err.message });
   }
 };

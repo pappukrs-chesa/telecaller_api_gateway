@@ -16,6 +16,7 @@ import { qualifyLead } from '../controllers/qualification.js';
 import {
   scheduleZoomMeeting, schedulePhysicalMeeting,
   uploadMeetingSummary, getMeetingSlaStatus, confirmDecisionTimeline,
+  updateZoomOutcome, sendDesignerFeeLink,
 } from '../controllers/meetings.js';
 import { sendRecoveryWhatsapp, recoverNumber } from '../controllers/recovery.js';
 import { enterDrip, exitDrip } from '../controllers/drip.js';
@@ -99,6 +100,10 @@ router.post(
 router.put('/meetings/:meetingId/summary', upload.single('meetingSummary'), uploadMeetingSummary);
 router.get('/meetings/:meetingId/sla', getMeetingSlaStatus);
 router.put('/meetings/:meetingId/confirm-timeline', confirmDecisionTimeline);
+// Amendment 2 (Theme 8) — edit the Zoom call-log outcome post-meeting + send the
+// (stubbed) ₹5,000 designer-fee payment link.
+router.put('/meetings/:meetingId/zoom-outcome', updateZoomOutcome);
+router.post('/meetings/:meetingId/design-fee-link', sendDesignerFeeLink);
 
 // Quotations (Phase 4) — sales track creates + manages quotes
 router.post('/quotations', requireRole('sale_staff', 'coordinator', 'sale_head', 'manager', 'admin'), createQuotation);
