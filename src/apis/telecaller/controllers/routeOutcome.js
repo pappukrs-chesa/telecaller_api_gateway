@@ -40,13 +40,31 @@ const archiveLead = (tx, oppId, reason) =>
     [reason, oppId],
   );
 
-// RE-QUALIFICATION end-state marker. The full work-item + fresh-recapture surface
-// is finalized in Phase 5 (P5.1/P5.2/P5.5); here we flag it for the reactivation
-// surface and record why.
+// RE-QUALIFICATION end-state marker. Amendment 2 (Theme 3): a not-interested
+// timing/budget lead must actually SURFACE in the re-qualification queue — that queue
+// filters on `requalify_pending = TRUE` (queues.js getRequalificationQueue), so the
+// old code (which only set reactivation_flag) left these leads invisible. Set the full
+// re-qual marker set: requalify_pending / requalify_reason / requalify_at, plus the
+// reactivation_flag for the reactivation surface.
 const markRequalification = (tx, oppId, reason) =>
   tx.query(
-    `UPDATE lead_extensions SET reactivation_flag = TRUE, archive_reason = ? WHERE opportunity_doc_entry = ?`,
-    [reason, oppId],
+    `UPDATE lead_extensions
+        SET reactivation_flag = TRUE,
+            requalify_pending = TRUE,
+            requalify_reason = ?,
+            requalify_at = NOW(),
+            archive_reason = ?
+      WHERE opportunity_doc_entry = ?`,
+    [reason, reason, oppId],
+  );
+
+// Amendment 2 (Theme 3): "Selecting Not Interested must update the displayed route."
+// The dashboard shows lead_extensions.first_call_route — stamp it so the route reflects
+// the not-interested decision. Values added by migration 042 (ENUM extension).
+const setRoute = (tx, oppId, route) =>
+  tx.query(
+    `UPDATE lead_extensions SET first_call_route = ? WHERE opportunity_doc_entry = ?`,
+    [route, oppId],
   );
 
 // Already-purchased → park with a +N-month re-touch date. The scanner that
@@ -156,13 +174,26 @@ export const routeOutcome = async (tx, ctx) => {
         throw e;
       }
       if (notInterestedReason === 'genuine_no') {
+        await setRoute(tx, oppId, 'not_interested');
         await archiveLead(tx, oppId, 'Not interested — genuine no / wrong fit');
         return { route: 'archived', reason: notInterestedReason };
       }
       if (notInterestedReason === 'timing_budget') {
-        await markRequalification(tx, oppId, 'Not interested — timing/budget; re-qualify');
-        return { route: 'requalification', reason: notInterestedReason };
+        // Amendment 2 (Theme 4): timing/budget is NOT a dead end — it lands in the
+        // 6-month nurture funnel AND is flagged for re-qualification, so it appears in
+        // the Overview drip view and the re-qual queue. Enter the 6_plus_month drip
+        // first, then stamp the visible stage/route AFTER (enterDripForLead sets
+        // first_call_route='drip_info', so the 'nurture' stamp must come last).
+        await markRequalification(tx, oppId, 'Not interested — timing/budget; 6-month nurture');
+        await enterDripForLead(tx, oppId, '6_plus_month', 'requalification');
+        await tx.query(
+          `UPDATE lead_extensions SET stage = 'six_month_funnel' WHERE opportunity_doc_entry = ?`,
+          [oppId],
+        );
+        await setRoute(tx, oppId, 'nurture');
+        return { route: 'six_month_funnel', reason: notInterestedReason };
       }
+      await setRoute(tx, oppId, 'not_interested');
       await scheduleReTouch(tx, oppId, RE_TOUCH_MONTHS, 'Already purchased — 24-month re-touch');
       return { route: 're_touch', months: RE_TOUCH_MONTHS, reason: notInterestedReason };
     }

@@ -35,13 +35,23 @@ export const logAttempt = async (req, res) => {
   if (!outcome) {
     return res.status(400).json({ success: false, message: 'outcome is required' });
   }
-  // Predicted closing date is MANDATORY on every call attempt — the rep must commit
-  // to a projected close, which we push to SAP PredictedClosingDate. Expect
-  // 'YYYY-MM-DD' from the <input type="date">.
-  if (!predicted_closing_date || !/^\d{4}-\d{2}-\d{2}$/.test(predicted_closing_date)) {
+  // Predicted closing date (Amendment 1 made it mandatory on every attempt; Amendment 2
+  // Theme 4 RELAXES that for "not interested"). A not-interested lead is conceptually
+  // closing-out, so we must NOT force a date on it — only the timing/budget path may
+  // carry one, and even then it's optional. For every OTHER outcome the date stays
+  // mandatory. Whenever a date IS supplied it must be 'YYYY-MM-DD'.
+  const isNotInterested = outcome === 'not_interested';
+  const hasDate = !!predicted_closing_date;
+  if (hasDate && !/^\d{4}-\d{2}-\d{2}$/.test(predicted_closing_date)) {
+    return res.status(422).json({
+      success: false, error: 'invalid_field_value',
+      message: 'predicted_closing_date must be YYYY-MM-DD.',
+    });
+  }
+  if (!isNotInterested && !hasDate) {
     return res.status(422).json({
       success: false, error: 'predicted_closing_date_required',
-      message: 'A predicted closing date (YYYY-MM-DD) is required for every call attempt.',
+      message: 'A predicted closing date (YYYY-MM-DD) is required for this outcome.',
     });
   }
   // Validate ENUM values up front → clean 422 instead of a raw MySQL 500.
@@ -151,7 +161,10 @@ export const logAttempt = async (req, res) => {
     // enterDripForLead doesn't push SAP itself, so the dispatcher's drip entries
     // sync their six_month_funnel stage here too.
     if (routeResult) {
-      if (routeResult.route === 'drip') pushStageToSap(oppId, 'six_month_funnel');
+      // Amendment 2: timing/budget now returns route 'six_month_funnel' (it entered the
+      // 6-month nurture drip and the stage was set in routeOutcome); mirror that stage
+      // to SAP. 'drip' (engaged-not-ready / callback-exhausted) also lands in the funnel.
+      if (routeResult.route === 'drip' || routeResult.route === 'six_month_funnel') pushStageToSap(oppId, 'six_month_funnel');
       else if (routeResult.route === 'archived') pushStageToSap(oppId, 'archived');
       else if (routeResult.route === 'requalification') pushStageToSap(oppId, 'requalification');
     }
@@ -180,16 +193,20 @@ export const logAttempt = async (req, res) => {
       console.warn('[sap-activity] skip (lookup failed):', e.message);
     }
 
-    // Mandatory predicted closing date — persist the latest on the lead, then push
-    // it to SAP PredictedClosingDate directly. The MySQL write is the source of
-    // truth; the awaited SAP push reports back whether Ashva accepted it (it never
-    // blocks/fails the logged attempt — flaky Ashva must not lose a call record).
-    await promiseQuery(
-      req.db.telecaller,
-      `UPDATE lead_extensions SET predicted_closing_date = ? WHERE opportunity_doc_entry = ?`,
-      [predicted_closing_date, oppId],
-    );
-    const predictedCloseSynced = await pushPredictedClosingDate(oppId, predicted_closing_date);
+    // Predicted closing date — only when one was supplied (Amendment 2: not-interested
+    // outcomes may omit it). Persist the latest on the lead, then push it to SAP
+    // PredictedClosingDate directly. The MySQL write is the source of truth; the awaited
+    // SAP push reports whether Ashva accepted it (it never blocks/fails the logged
+    // attempt — flaky Ashva must not lose a call record).
+    let predictedCloseSynced = null;
+    if (hasDate) {
+      await promiseQuery(
+        req.db.telecaller,
+        `UPDATE lead_extensions SET predicted_closing_date = ? WHERE opportunity_doc_entry = ?`,
+        [predicted_closing_date, oppId],
+      );
+      predictedCloseSynced = await pushPredictedClosingDate(oppId, predicted_closing_date);
+    }
 
     const triggerRecovery = type === 'call' && outcome === 'no_response' && nextNumber >= 4;
 

@@ -10,6 +10,7 @@
 import { pushStageToSap, pushCloseDateToSap } from '../../../utils/sapStageSync.js';
 import { withTransaction } from '../../../utils/withTransaction.js';
 import { DRIP_CONTENT } from './dripContent.js';
+import { clearQualification } from './qualification.js';
 
 const promiseQuery = (pool, sql, params = []) =>
   new Promise((resolve, reject) => {
@@ -189,13 +190,25 @@ export const exitDrip = async (req, res) => {
       return res.status(404).json({ success: false, message: 'No active drip found for lead' });
     }
 
-    // Push current stage back to SAP — drip exit doesn't change the stage column,
-    // but we re-sync to SAP so U_CrmStage is no longer showing six_month_funnel.
-    promiseQuery(req.db.telecaller, 'SELECT stage FROM lead_extensions WHERE opportunity_doc_entry = ?', [oppId])
-      .then(([row]) => { if (row) pushStageToSap(oppId, row.stage); })
-      .catch(() => {});
+    // Amendment 2 (Theme 3): a MANUAL exit resets the lead to UNQUALIFIED so it shows
+    // as such in the pipeline — and clears the captured qualification ("never carry
+    // stale data forward"), so re-entry re-captures fresh. Only manual exits do this;
+    // engine-driven exits (replied/opted-out/completed) keep their terminal stage.
+    let sapSynced = true;
+    if (status === 'exited_manual') {
+      const run = (sql, params) => promiseQuery(req.db.telecaller, sql, params);
+      await clearQualification(run, oppId); // NULLs qual fields, first_call_route='pending'
+      await run(`UPDATE lead_extensions SET stage = 'unqualified' WHERE opportunity_doc_entry = ?`, [oppId]);
+      sapSynced = await pushStageToSap(oppId, 'unqualified'); // awaited write-through
+    } else {
+      // Non-manual exit — re-sync the current stage to SAP so U_CrmStage isn't stuck on
+      // six_month_funnel (fire-and-forget; the stage column is unchanged).
+      promiseQuery(req.db.telecaller, 'SELECT stage FROM lead_extensions WHERE opportunity_doc_entry = ?', [oppId])
+        .then(([row]) => { if (row) pushStageToSap(oppId, row.stage); })
+        .catch(() => {});
+    }
 
-    res.json({ success: true, message: 'Drip exited', data: { opportunityDocEntry: oppId, status, reason } });
+    res.json({ success: true, message: 'Drip exited', data: { opportunityDocEntry: oppId, status, reason, ...(status === 'exited_manual' ? { stage: 'unqualified', sapSynced } : {}) } });
   } catch (err) {
     console.error('exitDrip error:', err.message);
     res.status(500).json({ success: false, message: err.message });

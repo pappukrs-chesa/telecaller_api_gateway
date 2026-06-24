@@ -12,7 +12,7 @@ import { TELECALLER_SAP_DB } from '../../../config/apiConfigSetup.js';
 import { login } from '../controllers/auth.js';
 import { createLead, updateTimeline, verifyPhone, handBackLead } from '../controllers/leads.js';
 import { logAttempt, editFirstAttempt } from '../controllers/attempts.js';
-import { rapidQualify, fullQualify } from '../controllers/qualification.js';
+import { qualifyLead } from '../controllers/qualification.js';
 import {
   scheduleZoomMeeting, schedulePhysicalMeeting,
   uploadMeetingSummary, getMeetingSlaStatus, confirmDecisionTimeline,
@@ -68,11 +68,10 @@ router.post('/leads/:id/hand-back', phoneVerifiedGate, crmLockedGate, requireRol
 router.post('/leads/:id/attempt', phoneVerifiedGate, crmLockedGate, logAttempt);
 // Correct a mis-logged FIRST attempt only (chain-validated in the controller).
 router.patch('/leads/:id/attempts/:attemptId', phoneVerifiedGate, crmLockedGate, editFirstAttempt);
-router.post('/leads/:id/rapid-qualify', phoneVerifiedGate, rapidQualify);
-// Full qualify is a MySQL write; the controller pushes to SAP best-effort and
-// swallows SAP failures, so a flaky Ashva login must not block the qualification
-// update. No checkSession gate here (unlike other SAP-dependent routes).
-router.put('/leads/:id/full-qualify', phoneVerifiedGate, fullQualify);
+// Amendment 2 — ONE qualification bar (rapid+full collapsed). MySQL capture commits;
+// SAP-native predicted-close/competitors/stage are written awaited and reported via
+// `sapSynced`. No checkSession gate (SAP failure must not block the capture).
+router.put('/leads/:id/qualify', phoneVerifiedGate, qualifyLead);
 
 // Meetings — both zoom and physical require phone verified + qualification.
 // SOP §2: "Incomplete qualification blocks bucket movement."
