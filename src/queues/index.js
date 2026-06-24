@@ -19,6 +19,8 @@ export const dripQueue = new Queue('drip-messages', redisConfig);
 export const slaQueue = new Queue('sla-alerts', redisConfig);
 export const followUpQueue = new Queue('followup-tasks', redisConfig);
 export const idleScannerQueue = new Queue('idle-lead-scanner', redisConfig);
+// Amendment 2 (Theme 6) — 24h zero-activity neglect scanner for brand-new leads.
+export const neglectScannerQueue = new Queue('neglect-scanner', redisConfig);
 export const reactivationScannerQueue = new Queue('reactivation-scanner', redisConfig);
 export const notificationQueue = new Queue('notifications', redisConfig);
 export const sapIngestQueue = new Queue('sap-lead-ingest', redisConfig);
@@ -109,6 +111,16 @@ export async function startWorkers() {
       repeat: { every: 24 * 60 * 60 * 1000 }, // once per day
       removeOnComplete: 10,
       removeOnFail: 10,
+    });
+
+    // Neglect scanner — Amendment 2 (Theme 6): runs hourly, flags brand-new leads with
+    // zero activity past the 24h threshold so the alert is fast (not the 14d idle window).
+    const { default: processNeglectScan } = await import('./processors/neglectScanner.processor.js');
+    new Worker('neglect-scanner', processNeglectScan, redisConfig.connection ? redisConfig : { connection: redisConfig.connection });
+    await neglectScannerQueue.add('neglect-scan', {}, {
+      repeat: { every: 60 * 60 * 1000 }, // hourly
+      removeOnComplete: 24,
+      removeOnFail: 24,
     });
 
     // Reactivation reminder scanner — runs once daily

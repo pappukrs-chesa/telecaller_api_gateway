@@ -18,6 +18,8 @@ const promiseQuery = (pool, sql, params = []) =>
   });
 
 const IDLE_DAYS = Number(process.env.IDLE_THRESHOLD_DAYS) || 14;
+// Amendment 2 (Theme 6) — brand-new-lead neglect threshold (hours). Mirror the scanner.
+const NEGLECT_HOURS = Number(process.env.NEGLECT_THRESHOLD_HOURS) || 24;
 
 // Issue 3 — reply-indicator columns for a queue row. Correlated subqueries on
 // whatsapp_inbound expose whether the lead has an UNREAD reply (acknowledged_at
@@ -419,6 +421,18 @@ export const getQueueCounts = async (req, res) => {
       [owner],
     );
 
+    // Amendment 2 (Theme 6) — brand-new leads with ZERO activity past the 24h mark.
+    const [neglected] = await promiseQuery(
+      req.db.telecaller,
+      `SELECT COUNT(*) AS n FROM lead_extensions le
+       WHERE le.assigned_to = ?
+         AND le.created_at < DATE_SUB(NOW(), INTERVAL ? HOUR)
+         AND le.stage NOT IN ('won','lost','closed_won','closed_lost','dormant','archived','handed_back','sales_handover')
+         AND le.dormant_since IS NULL
+         AND NOT EXISTS (SELECT 1 FROM lead_attempts la WHERE la.opportunity_doc_entry = le.opportunity_doc_entry)`,
+      [owner, NEGLECT_HOURS],
+    );
+
     res.json({
       success: true,
       data: {
@@ -433,6 +447,7 @@ export const getQueueCounts = async (req, res) => {
         requalification: requalification.n,
         callsDue: callsDue.n,
         reTouch: reTouch.n,
+        neglected: neglected.n,
       },
     });
   } catch (err) {
