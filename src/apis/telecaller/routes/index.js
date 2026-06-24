@@ -10,7 +10,7 @@ import checkSession from '../../../middleware/CheckSession.js';
 import { TELECALLER_SAP_DB } from '../../../config/apiConfigSetup.js';
 
 import { login } from '../controllers/auth.js';
-import { createLead, updateTimeline, verifyPhone, handBackLead } from '../controllers/leads.js';
+import { createLead, updateLead, updateTimeline, verifyPhone, handBackLead } from '../controllers/leads.js';
 import { logAttempt, editFirstAttempt } from '../controllers/attempts.js';
 import { qualifyLead } from '../controllers/qualification.js';
 import {
@@ -58,6 +58,10 @@ router.use(telecallerAuth);
 // Lead intake — needs SAP session because it talks to Ashva for BP + Opp.
 router.post('/leads', checkSession(TELECALLER_SAP_DB), createLead);
 router.get('/leads/:id', getLeadDetail);
+// Amendment 2 (Theme 1) — full-field lead edit from the cockpit. crmLockedGate keeps
+// edits blocked while a quote SLA is breached; no phone gate (editing the phone IS the
+// recovery path).
+router.patch('/leads/:id', crmLockedGate, updateLead);
 router.put('/leads/:id/verify-phone', verifyPhone);
 router.put('/leads/:id/timeline', updateTimeline);
 router.post('/leads/:id/hand-back', phoneVerifiedGate, crmLockedGate, requireRole('sale_staff', 'coordinator', 'sale_head', 'manager', 'admin'), handBackLead);

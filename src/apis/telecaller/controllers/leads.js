@@ -469,6 +469,120 @@ export const createLead = async (req, res) => {
   }
 };
 
+// PATCH /api/telecaller/leads/:id — Amendment 2 (Theme 1): full-field lead edit from
+// the cockpit. The rep can edit EVERY contact/interest field (not just stage+notes).
+// CRM-only fields are written to lead_extensions (the dashboard's read source); the
+// SAP-native contact fields are written THROUGH to the SAP BusinessPartner (awaited,
+// decision #1) and the response reports `sapSynced`. A phone change re-seeds phone
+// verification (Theme: never bypass the phone gate) — phone_verified is reset so the
+// rep re-verifies the new number before calling.
+//
+// Body accepts any subset of: name, phone, whatsappNumber, email, city, state,
+// pincode, address, equipment, source, category, product1Id, product2Id,
+// interestLevel, budgetRange, purchaseType.
+const EDITABLE_COLUMNS = {
+  name: 'customer_name',
+  phone: 'phone',
+  whatsappNumber: 'whatsapp_number',
+  email: 'email',
+  city: 'city',
+  state: 'state',
+  pincode: 'pincode',
+  address: 'address',
+  equipment: 'equipment_interest',
+  source: 'source',
+  category: 'category',
+  product1Id: 'product1_id',
+  product2Id: 'product2_id',
+  interestLevel: 'interest_level',
+  budgetRange: 'budget_range',
+  purchaseType: 'purchase_type',
+};
+
+export const updateLead = async (req, res) => {
+  const oppId = Number(req.params.id);
+  if (!Number.isInteger(oppId)) {
+    return res.status(400).json({ success: false, message: 'Invalid lead id' });
+  }
+  const body = req.body || {};
+
+  // Collect only the editable keys the caller actually sent (undefined = leave as-is).
+  const sets = [];
+  const params = [];
+  for (const [key, col] of Object.entries(EDITABLE_COLUMNS)) {
+    if (body[key] !== undefined) {
+      sets.push(`${col} = ?`);
+      params.push(body[key] === '' ? null : body[key]);
+    }
+  }
+  if (!sets.length) {
+    return res.status(400).json({ success: false, message: 'No editable fields supplied' });
+  }
+
+  try {
+    const [existing] = await promiseQuery(
+      req.db.telecaller,
+      'SELECT customer_card_code, phone FROM lead_extensions WHERE opportunity_doc_entry = ? LIMIT 1',
+      [oppId],
+    );
+    if (!existing) return res.status(404).json({ success: false, message: 'Lead not found' });
+
+    // A phone change resets verification — the new number must be re-verified before
+    // calling (don't bypass the phone gate). This mirrors the recover-number re-seed
+    // intent: the rep verifies, which (when FIRST_CONTACT_AUTOMATION is on) re-seeds
+    // first contact.
+    const phoneChanged = body.phone !== undefined && body.phone && body.phone !== existing.phone;
+    if (phoneChanged) {
+      sets.push('phone_verified = FALSE');
+    }
+
+    await promiseQuery(
+      req.db.telecaller,
+      `UPDATE lead_extensions SET ${sets.join(', ')} WHERE opportunity_doc_entry = ?`,
+      [...params, oppId],
+    );
+
+    // Write the SAP-native contact fields THROUGH to the BusinessPartner (decision #1),
+    // awaited so we can report sapSynced. Non-fatal: the MySQL capture is the dashboard's
+    // read source and is already committed.
+    let sapSynced = true;
+    let sapReason = null;
+    const bpPatch = {
+      ...(body.name !== undefined ? { CardName: body.name } : {}),
+      ...(body.email !== undefined ? { EmailAddress: body.email || null } : {}),
+      ...(body.city !== undefined ? { City: body.city } : {}),
+      ...(body.phone !== undefined ? { Cellular: body.phone } : {}),
+      ...(body.whatsappNumber !== undefined ? { Phone2: body.whatsappNumber } : {}),
+      ...(body.address !== undefined ? { Address: body.address } : {}),
+      ...(body.pincode !== undefined ? { ZipCode: body.pincode } : {}),
+    };
+    if (BASE_URL && existing.customer_card_code && Object.keys(bpPatch).length) {
+      try {
+        await sapRequest({
+          dbType: TELECALLER_SAP_DB,
+          method: 'patch',
+          url: `${BASE_URL}/BusinessPartners('${existing.customer_card_code}')`,
+          data: bpPatch,
+        });
+      } catch (err) {
+        sapSynced = false;
+        sapReason = err.response?.data?.error?.message?.value || err.message;
+        console.warn(`[updateLead] SAP BP patch failed for opp ${oppId} (MySQL saved):`, sapReason);
+      }
+    }
+
+    res.json({
+      success: true,
+      message: 'Lead updated',
+      data: { opportunityDocEntry: oppId, phoneReset: phoneChanged, sapSynced, ...(sapReason ? { sapReason } : {}) },
+    });
+  } catch (err) {
+    if (enumValidationError(res, err)) return;
+    console.error('updateLead error:', err.message);
+    res.status(500).json({ success: false, message: err.message });
+  }
+};
+
 // PUT /api/telecaller/leads/:id/verify-phone — SOP §1: phone verification gate.
 export const verifyPhone = async (req, res) => {
   const oppId = Number(req.params.id);
