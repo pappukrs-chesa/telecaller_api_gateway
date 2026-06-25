@@ -79,6 +79,37 @@ export const logAttempt = async (req, res) => {
   }
 
   try {
+    // One state at a time: a PARKED / CLOSED lead has already left the active funnel
+    // (already-purchased 24-month re-touch, genuine-no archive, exhausted no-response,
+    // or a won/lost closure — all set dormant_since or a terminal stage). Logging a new
+    // disposition on it would create conflicting state, so reject it — the lead must be
+    // REACTIVATED first. This is the "intelligent" guard: you can't re-dispose a lead
+    // that's parked until its window is over / it's reactivated.
+    const [leadState] = await promiseQuery(
+      req.db.telecaller,
+      `SELECT stage, dormant_since, reactivate_by, archive_reason
+         FROM lead_extensions WHERE opportunity_doc_entry = ? LIMIT 1`,
+      [oppId],
+    );
+    if (!leadState) {
+      return res.status(404).json({ success: false, message: 'Lead not found' });
+    }
+    const TERMINAL_STAGES = ['archived', 'closed_won', 'closed_lost', 'won', 'lost'];
+    const isParked = leadState.dormant_since != null || TERMINAL_STAGES.includes(leadState.stage);
+    if (isParked) {
+      const reTouch = leadState.reactivate_by
+        ? ` It is parked for re-touch on ${String(leadState.reactivate_by).slice(0, 10)}.`
+        : '';
+      return res.status(409).json({
+        success: false,
+        error: 'lead_parked',
+        message:
+          `This lead is ${leadState.stage === 'archived' || leadState.dormant_since ? 'parked/archived' : 'closed'}` +
+          `${leadState.archive_reason ? ` (${leadState.archive_reason})` : ''}.${reTouch}` +
+          ` Reactivate it before logging a new call — a lead can only hold one state at a time.`,
+      });
+    }
+
     // Pull the prior call dispositions in order — they drive both the
     // attempt_number and the disposition state machine (which outcomes are
     // even legal next). Only "call"/"retry_call" rows carry a real disposition.

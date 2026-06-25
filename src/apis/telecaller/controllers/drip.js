@@ -114,8 +114,13 @@ export const enterDripForLead = async (tx, oppId, track, originOutcome = null) =
        send_attempts = 0`,
     [oppId, track, originOutcome],
   );
+  // One state at a time: entering an ACTIVE drip means the lead is being nurtured, so
+  // it must NOT also be dormant / parked for a future re-touch — that stale state would
+  // hide it from Calls Due, Upcoming Calls and the drip surfacing. Clear it on entry.
   await tx.query(
-    `UPDATE lead_extensions SET first_call_route = 'drip_info' WHERE opportunity_doc_entry = ?`,
+    `UPDATE lead_extensions
+        SET first_call_route = 'drip_info', dormant_since = NULL, reactivate_by = NULL
+      WHERE opportunity_doc_entry = ?`,
     [oppId],
   );
   // Issue 4 — seed the SAP opportunity's CloseDate with the projected nurture
