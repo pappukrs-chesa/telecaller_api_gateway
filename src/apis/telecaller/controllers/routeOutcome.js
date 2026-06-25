@@ -18,7 +18,8 @@
 import { TIMELINE_TO_TRACK, enterDripForLead } from './drip.js';
 import { nextWorkingSlot, SLOTS } from '../../../utils/istClock.js';
 import {
-  reachFirstContact, cancelFirstContact, exhaustFirstContact, markNudgeDone, FIRST_CONTACT_CALL_LIMIT,
+  reachFirstContact, cancelFirstContact, exhaustFirstContact, markNudgeDone,
+  scheduleCallNudge, FIRST_CONTACT_CALL_LIMIT,
 } from './firstContact.js';
 
 export const NOT_INTERESTED_REASONS = ['genuine_no', 'timing_budget', 'already_purchased'];
@@ -81,11 +82,19 @@ const scheduleReTouch = (tx, oppId, months, reason) =>
     [months, reason, oppId],
   );
 
-const clearCallback = (tx, oppId) =>
-  tx.query(
+const clearCallback = async (tx, oppId) => {
+  await tx.query(
     `UPDATE lead_extensions SET callback_at = NULL, callback_retry_count = 0 WHERE opportunity_doc_entry = ?`,
     [oppId],
   );
+  // The callback is no longer pending → drop its worklist nudge so the lead leaves
+  // Calls Due (it has moved on to a meeting / drip / archive).
+  await tx.query(
+    `UPDATE call_nudges SET status = 'superseded'
+      WHERE opportunity_doc_entry = ? AND reason = 'callback' AND status = 'pending'`,
+    [oppId],
+  );
+};
 
 /**
  * @param {object} tx  withTransaction handle (tx.query)
@@ -211,6 +220,8 @@ export const routeOutcome = async (tx, ctx) => {
         `UPDATE lead_extensions SET callback_at = ?, callback_retry_count = 0 WHERE opportunity_doc_entry = ?`,
         [at, oppId],
       );
+      // Put the callback on the rep's worklist so it surfaces in Calls Due at `at`.
+      await scheduleCallNudge(tx, { oppId, reason: 'callback', scheduledAt: at, slot: 'absolute', assignedTo: null });
       return { route: 'callback_scheduled', callbackAt: at };
     }
 
@@ -220,10 +231,13 @@ export const routeOutcome = async (tx, ctx) => {
         // EXISTING bucket — never a fresh callback loop, so the path terminates.
         const tries = (lead.callback_retry_count || 0) + 1;
         if (tries < CALLBACK_MAX_TRIES) {
+          const retryAt = defaultCallbackAt();
           await tx.query(
             `UPDATE lead_extensions SET callback_retry_count = ?, callback_at = ? WHERE opportunity_doc_entry = ?`,
-            [tries, defaultCallbackAt(), oppId],
+            [tries, retryAt, oppId],
           );
+          // Re-surface the callback in Calls Due at the next attempt time.
+          await scheduleCallNudge(tx, { oppId, reason: 'callback', scheduledAt: retryAt, slot: 'absolute', assignedTo: null });
           return { route: 'callback_retry', tries };
         }
         // Unreachable on callbacks → nurture, never block on a missing timeline.

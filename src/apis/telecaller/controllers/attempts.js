@@ -8,7 +8,7 @@ import { pushAttemptActivity } from '../../../utils/sapActivitySync.js';
 import { callLogState, validateChain } from '../../../utils/callLogState.js';
 import { withTransaction } from '../../../utils/withTransaction.js';
 import { routeOutcome, NOT_INTERESTED_REASONS } from './routeOutcome.js';
-import { markNudgeDone } from './firstContact.js';
+import { markNudgeDone, scheduleCallNudge, reachFirstContact } from './firstContact.js';
 import { pushStageToSap, pushPredictedClosingDate } from '../../../utils/sapStageSync.js';
 
 // Outcome→route dispatcher is gated OFF by default. It requires new request
@@ -157,6 +157,29 @@ export const logAttempt = async (req, res) => {
             [oppId],
           );
           for (const n of pending) await markNudgeDone(tx, n.id, insertId);
+
+          // A CONTACT was made (or the lead is being dispositioned), so the automated
+          // first-contact campaign should stop scheduling more calls — otherwise its
+          // worker keeps re-surfacing an engaged / nurtured / not-interested lead in
+          // Calls Due. (no_response keeps the campaign alive so retries continue;
+          // wrong_number locks calling via the call-state machine instead.)
+          if (['engaged', 'call_back_requested', 'not_interested', 'replied'].includes(outcome)) {
+            await reachFirstContact(tx, oppId, `first contact reached: ${outcome}`);
+          }
+
+          // Callback requested → put the NEXT call on the rep's worklist at the requested
+          // time. Calls Due reads call_nudges (not lead_extensions.callback_at), so without
+          // this the lead silently vanished from the worklist. (When ROUTE_OUTCOMES is on,
+          // routeOutcome schedules the callback nudge itself — see its callback paths.)
+          if (outcome === 'call_back_requested') {
+            await scheduleCallNudge(tx, {
+              oppId,
+              reason: 'callback',
+              scheduledAt: callback_at || new Date(),
+              slot: 'absolute',
+              assignedTo: attemptedBy,
+            });
+          }
         }
       });
     } catch (err) {
