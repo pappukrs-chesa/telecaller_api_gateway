@@ -206,6 +206,9 @@ export const getDormantQueue = async (req, res) => {
        FROM lead_extensions
        WHERE dormant_since IS NOT NULL
          AND assigned_to = ?
+         -- One home per lead: 24-month re-touch (already-purchased) leads live in the
+         -- Long-cycle / 6+ Month re-touch pool, NOT here — so they don't double-show.
+         AND NOT (reactivate_by IS NOT NULL AND archive_reason LIKE '%24-month re-touch%')
        ORDER BY dormant_since DESC`,
       [req.user?.username || ''],
     );
@@ -566,7 +569,8 @@ export const getQueueCounts = async (req, res) => {
     const [archived] = await promiseQuery(
       req.db.telecaller,
       `SELECT COUNT(*) AS n FROM lead_extensions
-       WHERE assigned_to = ? AND (stage = 'archived' OR dormant_since IS NOT NULL)`,
+       WHERE assigned_to = ? AND (stage = 'archived' OR dormant_since IS NOT NULL)
+         AND NOT (reactivate_by IS NOT NULL AND archive_reason LIKE '%24-month re-touch%')`,
       [owner],
     );
     const [requalification] = await promiseQuery(

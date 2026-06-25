@@ -96,6 +96,33 @@ const clearCallback = async (tx, oppId) => {
   );
 };
 
+// ONE STATE AT A TIME. A new CONTACT disposition (engaged / not-interested / callback)
+// supersedes whatever flow the lead was in, so it can't linger across several queues at
+// once (active drip → Nurturing, requalify_pending → Re-qualify, dormant/reactivate_by →
+// Archived/Long-cycle). We stop the prior automation here; the calling branch then stamps
+// ONLY its own state on the clean slate. Deliberately NOT called for no_response /
+// wrong_number — a non-contact must never tear down an in-progress drip.
+const supersedePriorDisposition = async (tx, oppId) => {
+  await tx.query(
+    `UPDATE drip_sequence_state SET status = 'exited_manual', exited_at = NOW(),
+        exit_reason = 'Superseded by a newer call disposition'
+      WHERE opportunity_doc_entry = ? AND status = 'active'`,
+    [oppId],
+  );
+  await tx.query(
+    `UPDATE lead_extensions SET
+        requalify_pending = FALSE, requalify_reason = NULL, requalify_at = NULL,
+        reactivation_flag = FALSE, dormant_since = NULL, reactivate_by = NULL, archive_reason = NULL
+      WHERE opportunity_doc_entry = ?`,
+    [oppId],
+  );
+  await tx.query(
+    `UPDATE call_nudges SET status = 'superseded'
+      WHERE opportunity_doc_entry = ? AND reason = 'drip_anchor' AND status = 'pending'`,
+    [oppId],
+  );
+};
+
 /**
  * @param {object} tx  withTransaction handle (tx.query)
  * @param {object} ctx { oppId, outcome, attemptNumber, readyNow, notInterestedReason, callbackAt }
@@ -176,6 +203,7 @@ export const routeOutcome = async (tx, ctx) => {
       // A connected callback is just a normal call (Amendment Gap 1): clear the
       // callback state, then route exactly like any Engaged call.
       if (hasPendingCallback) await clearCallback(tx, oppId);
+      await supersedePriorDisposition(tx, oppId); // re-engaged → drop any prior drip/park/requal
       if (readyNow) return { route: 'meeting_pending' }; // → 6/6 gate + meeting flow
       await enterDripForLead(tx, oppId, needTrack(), 'engaged_not_ready');
       return { route: 'drip', track, originOutcome: 'engaged_not_ready' };
@@ -188,6 +216,9 @@ export const routeOutcome = async (tx, ctx) => {
         e.code = 'REASON_REQUIRED';
         throw e;
       }
+      // Supersede any prior flow (drip / re-qual / park) so this not-interested decision
+      // is the lead's ONLY state — the sub-branch below stamps its own on a clean slate.
+      await supersedePriorDisposition(tx, oppId);
       if (notInterestedReason === 'genuine_no') {
         await setRoute(tx, oppId, 'not_interested');
         await archiveLead(tx, oppId, 'Not interested — genuine no / wrong fit');
@@ -215,6 +246,7 @@ export const routeOutcome = async (tx, ctx) => {
 
     case 'call_back_requested': {
       // A NEW callback request always starts a fresh count (Amendment Gap 2).
+      await supersedePriorDisposition(tx, oppId); // re-engaged → drop any prior drip/park/requal
       const at = callbackAt || defaultCallbackAt();
       await tx.query(
         `UPDATE lead_extensions SET callback_at = ?, callback_retry_count = 0 WHERE opportunity_doc_entry = ?`,
