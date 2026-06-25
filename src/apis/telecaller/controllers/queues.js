@@ -51,6 +51,8 @@ export const getPipelineQueue = async (req, res) => {
          le.assigned_to,
          le.phone_verified,
          le.customer_name,
+         le.phone,
+         le.city,
          le.customer_card_code,
          le.created_at,
          le.updated_at,
@@ -81,7 +83,11 @@ ${replyFields('le.opportunity_doc_entry')}
       const bp = bpMap.get(r.customer_card_code);
       return {
         ...r,
+        // Uniform lead identity (Amendment 2 Theme 1): the pipeline row must carry the
+        // same phone/city the Calls-Due / lead-detail surfaces show — MySQL-first, SAP BP fallback.
         customer_name: r.customer_name || bp?.cardName,
+        phone: r.phone || bp?.phone || null,
+        city: r.city || bp?.city || null,
       };
     });
 
