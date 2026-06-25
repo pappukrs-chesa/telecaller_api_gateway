@@ -8,6 +8,7 @@ import { pushAttemptActivity } from '../../../utils/sapActivitySync.js';
 import { callLogState, validateChain } from '../../../utils/callLogState.js';
 import { withTransaction } from '../../../utils/withTransaction.js';
 import { routeOutcome, NOT_INTERESTED_REASONS } from './routeOutcome.js';
+import { markNudgeDone } from './firstContact.js';
 import { pushStageToSap, pushPredictedClosingDate } from '../../../utils/sapStageSync.js';
 
 // Outcome→route dispatcher is gated OFF by default. It requires new request
@@ -142,6 +143,20 @@ export const logAttempt = async (req, res) => {
             notInterestedReason: not_interested_reason || null,
             callbackAt: callback_at || null,
           });
+        } else {
+          // Pre-go-live (routing gated off): routeOutcome — which normally closes the
+          // worklist nudge — doesn't run, so logging a call would leave the lead stuck
+          // in Calls Due forever. Clear the pending call nudge(s) here so the lead drops
+          // off the worklist the moment the rep logs the call. (When ROUTE_OUTCOMES is
+          // on, routeOutcome handles this itself and this branch is skipped.)
+          const pending = await tx.query(
+            `SELECT id FROM call_nudges
+               WHERE opportunity_doc_entry = ? AND status = 'pending'
+                 AND reason IN ('first_contact','callback','drip_anchor')
+               ORDER BY scheduled_at ASC`,
+            [oppId],
+          );
+          for (const n of pending) await markNudgeDone(tx, n.id, insertId);
         }
       });
     } catch (err) {

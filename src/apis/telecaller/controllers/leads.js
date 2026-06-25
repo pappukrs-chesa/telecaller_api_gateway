@@ -18,7 +18,8 @@ import { syncUdfsToSap } from '../../../utils/sapUdfSync.js';
 import { pushStageToSap } from '../../../utils/sapStageSync.js';
 import { enumValidationError } from '../../../utils/dbErrors.js';
 import { withTransaction } from '../../../utils/withTransaction.js';
-import { seedFirstContact } from './firstContact.js';
+import { seedFirstContact, materializeAndAdvance } from './firstContact.js';
+import { toIST } from '../../../utils/istClock.js';
 
 const BASE_URL = process.env.BASE_URL;
 const TEST_MODE = process.env.TEST_MODE === 'true';
@@ -443,6 +444,28 @@ export const createLead = async (req, res) => {
       city: city || null,
       stage: 'new',
     }).catch(() => {});
+
+    // A fresh lead must be callable immediately — drop its FIRST CONTACT touch-0 as a
+    // pending call nudge scheduled NOW so it sits at the top of the rep's Calls Due
+    // worklist the moment it's created (not hours later when the gated first-contact
+    // worker would otherwise materialise it). Reuses the tested campaign helpers:
+    // seedFirstContact creates the campaign state, materializeAndAdvance drops the
+    // touch-0 nudge and advances to touch-1 so the worker never double-schedules it.
+    // Best-effort — a seeding failure must never fail the lead creation itself.
+    try {
+      const owner = req.user?.username || ourEmployee || 'unknown';
+      const nowIst = toIST().format('YYYY-MM-DD HH:mm:ss');
+      await withTransaction(req.db.telecaller, async (tx) => {
+        const seed = await seedFirstContact(tx, oppDocEntry);
+        if (seed.seeded) {
+          await materializeAndAdvance(tx, {
+            oppId: oppDocEntry, currentIndex: 0, dueAt: nowIst, assignedTo: owner,
+          });
+        }
+      });
+    } catch (e) {
+      console.warn(`[createLead] first-contact seed skipped for ${oppDocEntry}:`, e.message);
+    }
 
     res.status(201).json({
       success: true,
