@@ -289,6 +289,46 @@ ${replyFields('cn.opportunity_doc_entry')}
         last_inbound_intent: r.last_inbound_intent,
       };
     });
+
+    // Engine-independent safety net: surface DUE drip CALL anchors straight from the
+    // drip state. The drip engine normally materialises a drip_anchor call_nudge when a
+    // call touch comes due — but if the worker is lagging or not running, the lead would
+    // never reach Calls Due. So we also pull active drip leads whose CURRENT touch is a
+    // 'call' and whose next_message_at has arrived, and add them here. Deduped by opp:
+    // once a real pending nudge exists (engine ran), that one wins and this is skipped.
+    const haveOpp = new Set(enriched.map((e) => Number(e.id)));
+    const dripRows = await promiseQuery(
+      req.db.telecaller,
+      `SELECT d.opportunity_doc_entry AS id, d.track, d.current_message_index, d.next_message_at,
+              le.equipment_interest AS equipment, le.phone, le.whatsapp_number, le.customer_card_code, le.customer_name
+       FROM drip_sequence_state d
+       JOIN lead_extensions le ON le.opportunity_doc_entry = d.opportunity_doc_entry
+       WHERE d.status = 'active' AND d.next_message_at <= NOW()
+         AND COALESCE(le.assigned_to, '') = ?
+         AND le.dormant_since IS NULL
+         AND le.stage NOT IN ('won','lost','closed_won','closed_lost','archived')`,
+      [req.user?.username || ''],
+    );
+    const dripCardCodes = dripRows.map((r) => r.customer_card_code).filter(Boolean);
+    const dripBp = dripCardCodes.length ? await getBpBatch(dripCardCodes) : new Map();
+    for (const r of dripRows) {
+      if (haveOpp.has(Number(r.id))) continue;                  // already has a pending nudge
+      const touch = DRIP_CONTENT[r.track]?.[r.current_message_index];
+      if (touch?.channel !== 'call') continue;                  // current touch isn't a call
+      const bp = dripBp.get(r.customer_card_code);
+      enriched.push({
+        id: r.id, reason: 'drip_anchor', scheduled_at: r.next_message_at,
+        slot: touch.slot === 'evening' ? 'evening' : 'morning', status: 'pending',
+        assigned_to: req.user?.username || '', equipment: r.equipment,
+        customer_name: r.customer_name || bp?.cardName || null,
+        phone: r.phone || bp?.phone || '',
+        whatsapp_number: r.whatsapp_number || null,
+        has_unread_reply: false, last_inbound_at: null, last_inbound_body: null, last_inbound_intent: null,
+      });
+    }
+
+    // Oldest-due first across both sources.
+    enriched.sort((a, b) => new Date(a.scheduled_at) - new Date(b.scheduled_at));
     res.json({ success: true, data: enriched });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
@@ -332,30 +372,38 @@ export const getSixMonthQueue = async (req, res) => {
   }
 };
 
-// Find the NEXT call touch a drip lead will surface for, and the date it falls on.
-// Drip tracks interleave WhatsApp touches with periodic 'call' anchors (dripContent.js);
-// the drip engine only materialises the drip_anchor call_nudge when that touch comes
-// due, so this looks AHEAD from the current index to the next call touch and projects
-// its date from next_message_at + the cadence gap. Returns null if no call touch remains.
-const nextDripCall = (track, currentIndex, nextMessageAt) => {
+// The FULL forward schedule of CALL touches for a drip lead. Drip tracks interleave
+// WhatsApp touches with periodic 'call' anchors (dripContent.js); this walks from the
+// current index to the end, projecting each remaining call's date from next_message_at
+// + the cadence gap. So a 1-month lead returns [day0, day3, day9, day17] dates, etc.
+// `dueNow` flags the imminent call (its scheduled date has arrived).
+const dripCallSchedule = (track, currentIndex, nextMessageAt) => {
   const cadence = TRACK_CADENCE_DAYS[track];
   const content = DRIP_CONTENT[track];
-  if (!cadence || !content) return null;
+  if (!cadence || !content) return [];
   const idx = Math.max(0, Number(currentIndex) || 0);
   const anchor = nextMessageAt ? new Date(nextMessageAt) : new Date();
+  const now = Date.now();
+  const calls = [];
   for (let i = idx; i < content.length; i++) {
     if (content[i]?.channel === 'call') {
       const gapDays = Math.max(0, (cadence[i] ?? cadence[cadence.length - 1]) - (cadence[idx] ?? 0));
       const at = new Date(anchor.getTime() + gapDays * 86_400_000);
-      return { touchIndex: i, at, label: content[i].label || `Call touch ${i + 1}`, dripDay: cadence[i] ?? null };
+      calls.push({
+        touchIndex: i,
+        at,
+        label: content[i].label || `Call touch ${i + 1}`,
+        dripDay: cadence[i] ?? null,
+        dueNow: at.getTime() <= now,
+      });
     }
   }
-  return null;
+  return calls;
 };
 
-// Upcoming drip CALLS — the forward schedule of every active drip lead's next call
-// anchor (date + which drip day), so the rep can see what's coming before the day it
-// drops into Calls Due. Powers the "Upcoming Drip Calls" modal on the Calls Due tab.
+// Upcoming drip CALLS — the FULL call schedule of every active drip lead (every
+// remaining call anchor with its date + drip day), so the rep sees the whole timeline,
+// not just the next one. Powers the "Upcoming Drip Calls" modal on the Calls Due tab.
 export const getUpcomingDripCalls = async (req, res) => {
   try {
     const rows = await promiseQuery(
@@ -378,8 +426,8 @@ export const getUpcomingDripCalls = async (req, res) => {
 
     const out = rows
       .map((r) => {
-        const next = nextDripCall(r.track, r.current_message_index, r.next_message_at);
-        if (!next) return null; // only WhatsApp touches left — no upcoming call
+        const calls = dripCallSchedule(r.track, r.current_message_index, r.next_message_at);
+        if (!calls.length) return null; // only WhatsApp touches left — no upcoming call
         const bp = bpMap.get(r.customer_card_code);
         return {
           id: r.id,
@@ -389,13 +437,13 @@ export const getUpcomingDripCalls = async (req, res) => {
           equipment: r.equipment || null,
           track: r.track,
           messages_sent: r.current_message_index,
-          next_call_at: next.at,
-          call_label: next.label,
-          drip_day: next.dripDay,
+          calls: calls.map((c) => ({
+            at: c.at, label: c.label, drip_day: c.dripDay, touch_index: c.touchIndex, due_now: c.dueNow,
+          })),
         };
       })
       .filter(Boolean)
-      .sort((a, b) => new Date(a.next_call_at) - new Date(b.next_call_at));
+      .sort((a, b) => new Date(a.calls[0].at) - new Date(b.calls[0].at));
 
     res.json({ success: true, data: out });
   } catch (err) {
