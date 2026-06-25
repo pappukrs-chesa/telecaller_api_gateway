@@ -106,6 +106,8 @@ export const routeOutcome = async (tx, ctx) => {
   const lead = rows[0] || {};
   const track = TIMELINE_TO_TRACK[lead.timeline];
   const hasPendingCallback = lead.callback_at != null;
+  // For CONTACT-MADE outcomes (engaged), a timeline is expected — qualification
+  // gathers it, so a missing one is a real "go qualify first" signal (NO_TIMELINE).
   const needTrack = () => {
     if (!track) {
       const e = new Error(`Lead ${oppId} has no timeline bucket — cannot enter a drip`);
@@ -114,6 +116,10 @@ export const routeOutcome = async (tx, ctx) => {
     }
     return track;
   };
+  // For UNREACHABLE outcomes (no-response / callback-exhausted) we must NOT demand
+  // qualification — the lead never answered, so there's no one to qualify. Fall back
+  // to the long-cycle nurture track instead of hard-failing the log.
+  const trackOrDefault = () => track || '6_plus_month';
 
   // ── First-contact completion (P2.5/P2.6/P2.7) ────────────────────────────
   // If this disposition completes an active FIRST CONTACT call, close the
@@ -220,9 +226,11 @@ export const routeOutcome = async (tx, ctx) => {
           );
           return { route: 'callback_retry', tries };
         }
-        await enterDripForLead(tx, oppId, needTrack(), 'callback_exhausted');
+        // Unreachable on callbacks → nurture, never block on a missing timeline.
+        const cbTrack = trackOrDefault();
+        await enterDripForLead(tx, oppId, cbTrack, 'callback_exhausted');
         await clearCallback(tx, oppId);
-        return { route: 'drip', track, originOutcome: 'callback_exhausted' };
+        return { route: 'drip', track: cbTrack, originOutcome: 'callback_exhausted' };
       }
       // Normal no-response: keep trying until exhausted, then archive.
       if (attemptNumber >= NO_RESPONSE_EXHAUSTED_AT) {
