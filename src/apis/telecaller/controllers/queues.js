@@ -273,6 +273,10 @@ ${replyFields('cn.opportunity_doc_entry')}
        WHERE cn.status = 'pending'
          AND COALESCE(cn.assigned_to, le.assigned_to) = ?
          AND le.dormant_since IS NULL
+         -- "Calls Due — TODAY": only calls scheduled today (any time) or overdue. A
+         -- future-dated callback/anchor stays out of Today and lives in the Upcoming
+         -- view until its day, then this filter automatically lets it in.
+         AND cn.scheduled_at < (CURDATE() + INTERVAL 1 DAY)
        ORDER BY cn.scheduled_at ASC
        LIMIT 100`,
       [req.user?.username || ''],
@@ -309,7 +313,7 @@ ${replyFields('cn.opportunity_doc_entry')}
               le.equipment_interest AS equipment, le.phone, le.whatsapp_number, le.customer_card_code, le.customer_name
        FROM drip_sequence_state d
        JOIN lead_extensions le ON le.opportunity_doc_entry = d.opportunity_doc_entry
-       WHERE d.status = 'active' AND d.next_message_at <= NOW()
+       WHERE d.status = 'active' AND d.next_message_at < (CURDATE() + INTERVAL 1 DAY)
          AND COALESCE(le.assigned_to, '') = ?
          AND le.dormant_since IS NULL
          AND le.stage NOT IN ('won','lost','closed_won','closed_lost','archived')`,
@@ -378,41 +382,68 @@ export const getSixMonthQueue = async (req, res) => {
   }
 };
 
-// The FULL forward schedule of CALL touches for a drip lead. Drip tracks interleave
+// The forward schedule of CALL touches for a drip lead. Drip tracks interleave
 // WhatsApp touches with periodic 'call' anchors (dripContent.js); this walks from the
 // current index to the end, projecting each remaining call's date from next_message_at
 // + the cadence gap. So a 1-month lead returns [day0, day3, day9, day17] dates, etc.
-// `dueNow` flags the imminent call (its scheduled date has arrived).
-const dripCallSchedule = (track, currentIndex, nextMessageAt) => {
+// Only FUTURE calls (on/after `boundaryMs` = start of tomorrow) are returned — a call
+// due TODAY belongs in Calls Due, not the upcoming list.
+const dripCallSchedule = (track, currentIndex, nextMessageAt, boundaryMs) => {
   const cadence = TRACK_CADENCE_DAYS[track];
   const content = DRIP_CONTENT[track];
   if (!cadence || !content) return [];
   const idx = Math.max(0, Number(currentIndex) || 0);
   const anchor = nextMessageAt ? new Date(nextMessageAt) : new Date();
-  const now = Date.now();
   const calls = [];
   for (let i = idx; i < content.length; i++) {
     if (content[i]?.channel === 'call') {
       const gapDays = Math.max(0, (cadence[i] ?? cadence[cadence.length - 1]) - (cadence[idx] ?? 0));
       const at = new Date(anchor.getTime() + gapDays * 86_400_000);
+      if (at.getTime() < boundaryMs) continue; // due today/overdue → it's in Calls Due, not "upcoming"
       calls.push({
         touchIndex: i,
         at,
         label: content[i].label || `Call touch ${i + 1}`,
         dripDay: cadence[i] ?? null,
-        dueNow: at.getTime() <= now,
       });
     }
   }
   return calls;
 };
 
-// Upcoming drip CALLS — the FULL call schedule of every active drip lead (every
-// remaining call anchor with its date + drip day), so the rep sees the whole timeline,
-// not just the next one. Powers the "Upcoming Drip Calls" modal on the Calls Due tab.
+// Upcoming calls — everything scheduled for a FUTURE day (tomorrow onward), so the rep
+// can see what's coming before it drops into "Calls Due — Today" on its date. Two parts:
+//   • scheduled — real future call_nudges (callbacks, re-qual, first-contact retries)
+//   • drip      — the projected forward drip-call timeline per active drip lead
+// On the scheduled day each automatically moves into Calls Due (the Today query's date
+// filter lets it in) and leaves this list. Powers the "Upcoming Calls" modal.
 export const getUpcomingDripCalls = async (req, res) => {
   try {
-    const rows = await promiseQuery(
+    // Start of tomorrow (server-local, which the rest of the scheduling uses) — the
+    // boundary between "due today / overdue" (Calls Due) and "upcoming" (this list).
+    const startOfTomorrow = new Date();
+    startOfTomorrow.setHours(0, 0, 0, 0);
+    startOfTomorrow.setDate(startOfTomorrow.getDate() + 1);
+    const boundaryMs = startOfTomorrow.getTime();
+
+    // ── (1) Future real call_nudges (callbacks etc., NOT drip — drip is projected below)
+    const schedRows = await promiseQuery(
+      req.db.telecaller,
+      `SELECT cn.opportunity_doc_entry AS id, cn.reason, cn.scheduled_at, cn.slot,
+              le.equipment_interest AS equipment, le.customer_name, le.phone, le.whatsapp_number, le.customer_card_code
+       FROM call_nudges cn
+       JOIN lead_extensions le ON le.opportunity_doc_entry = cn.opportunity_doc_entry
+       WHERE cn.status = 'pending'
+         AND cn.reason <> 'drip_anchor'
+         AND cn.scheduled_at >= (CURDATE() + INTERVAL 1 DAY)
+         AND COALESCE(cn.assigned_to, le.assigned_to) = ?
+         AND le.dormant_since IS NULL
+       ORDER BY cn.scheduled_at ASC`,
+      [req.user?.username || ''],
+    );
+
+    // ── (2) Active drip leads, for the projected forward call schedule
+    const dripRows = await promiseQuery(
       req.db.telecaller,
       `SELECT d.opportunity_doc_entry AS id, d.track, d.current_message_index, d.next_message_at,
               le.equipment_interest AS equipment, le.customer_name, le.phone, le.whatsapp_number,
@@ -427,13 +458,26 @@ export const getUpcomingDripCalls = async (req, res) => {
       [req.user?.username || ''],
     );
 
-    const cardCodes = rows.map((r) => r.customer_card_code).filter(Boolean);
+    const cardCodes = [...schedRows, ...dripRows].map((r) => r.customer_card_code).filter(Boolean);
     const bpMap = cardCodes.length ? await getBpBatch(cardCodes) : new Map();
 
-    const out = rows
+    const scheduled = schedRows.map((r) => {
+      const bp = bpMap.get(r.customer_card_code);
+      return {
+        id: r.id,
+        reason: r.reason,
+        scheduled_at: r.scheduled_at,
+        customer_name: r.customer_name || bp?.cardName || null,
+        phone: r.phone || bp?.phone || '',
+        whatsapp_number: r.whatsapp_number || null,
+        equipment: r.equipment || null,
+      };
+    });
+
+    const drip = dripRows
       .map((r) => {
-        const calls = dripCallSchedule(r.track, r.current_message_index, r.next_message_at);
-        if (!calls.length) return null; // only WhatsApp touches left — no upcoming call
+        const calls = dripCallSchedule(r.track, r.current_message_index, r.next_message_at, boundaryMs);
+        if (!calls.length) return null; // no FUTURE call touches left (due ones are in Calls Due)
         const bp = bpMap.get(r.customer_card_code);
         return {
           id: r.id,
@@ -444,14 +488,14 @@ export const getUpcomingDripCalls = async (req, res) => {
           track: r.track,
           messages_sent: r.current_message_index,
           calls: calls.map((c) => ({
-            at: c.at, label: c.label, drip_day: c.dripDay, touch_index: c.touchIndex, due_now: c.dueNow,
+            at: c.at, label: c.label, drip_day: c.dripDay, touch_index: c.touchIndex,
           })),
         };
       })
       .filter(Boolean)
       .sort((a, b) => new Date(a.calls[0].at) - new Date(b.calls[0].at));
 
-    res.json({ success: true, data: out });
+    res.json({ success: true, data: { scheduled, drip } });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
   }
