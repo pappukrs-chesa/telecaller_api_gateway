@@ -184,17 +184,21 @@ export const logAttempt = async (req, res) => {
       else if (routeResult.route === 'requalification') pushStageToSap(oppId, 'requalification');
     }
 
-    // Mirror the call into SAP as a Phone Call Activity on the opportunity.
-    // Fire-and-forget: a flaky SAP/Ashva login must never block the committed
-    // MySQL write. No-ops unless SAP_PUSH_CALL_ACTIVITIES=true. Only real calls
-    // become Phone Call activities (skip whatsapp_recovery rows).
+    // Mirror the call into SAP as a Conversation Activity on the opportunity —
+    // LIVE and stage-linked, the moment the call is logged (Amendment 2: direct
+    // push, no deferred sync). We AWAIT it so the activity is created in SAP before
+    // we respond, and surface the result to the UI as `sapActivity`. It remains
+    // non-fatal: the lead_attempts row is already committed, so a flaky Ashva login
+    // can never lose the call record — it just reports synced:false. Only real
+    // calls become Conversation activities (skip whatsapp_recovery rows).
+    let sapActivity = null;
     if (isCallType) try {
       const ext = await promiseQuery(
         req.db.telecaller,
         `SELECT customer_card_code FROM lead_extensions WHERE opportunity_doc_entry = ?`,
         [oppId],
       );
-      pushAttemptActivity({
+      sapActivity = await pushAttemptActivity({
         db: req.db.telecaller,
         attemptId: insertId,
         oppId,
@@ -203,9 +207,10 @@ export const logAttempt = async (req, res) => {
         outcome,
         notes,
         attemptedBy,
-      }).catch(() => {});
+      });
     } catch (e) {
       console.warn('[sap-activity] skip (lookup failed):', e.message);
+      sapActivity = { synced: false, error: e.message };
     }
 
     // Predicted closing date — only when one was supplied (Amendment 2: not-interested
@@ -234,6 +239,8 @@ export const logAttempt = async (req, res) => {
         route: routeResult?.route ?? null,
         predictedClosingDate: predicted_closing_date,
         predictedCloseSynced,
+        // Live SAP Conversation-Activity push result (null for non-call rows).
+        sapActivity,
       },
     });
   } catch (err) {

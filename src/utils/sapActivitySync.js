@@ -7,8 +7,11 @@
 // warning and flips the row to sap_sync_status='failed', but NEVER throws — the
 // MySQL lead_attempts row is already committed and the rep's flow is untouched.
 //
-// Gating:
-//   SAP_PUSH_CALL_ACTIVITIES=true   — master switch. Off ⇒ no-op.
+// Gating (Amendment 2 — "direct push, no sync"): this pushes LIVE on every logged
+// call by DEFAULT now. Set SAP_PUSH_CALL_ACTIVITIES=false on the server to opt out
+// (e.g. if Ashva's Activities entity ever rejects the payload). It stays fully
+// non-fatal — a SAP failure never blocks the committed call log.
+//   SAP_PUSH_CALL_ACTIVITIES=false  — kill switch. Anything else ⇒ enabled.
 //   SAP_CALL_ACTIVITY_TYPE=<int>    — optional OCLT subject code for the activity
 //                                     (discover via GET {BASE_URL}/ActivityTypes).
 //   SAP_CALL_ACTIVITY_ENUM=<name>   — optional BoActivities override (default below).
@@ -23,7 +26,8 @@ import { sapRequest } from './SapLogin.js';
 import { TELECALLER_SAP_DB } from '../config/apiConfigSetup.js';
 
 const BASE_URL = process.env.BASE_URL;
-const ENABLED = process.env.SAP_PUSH_CALL_ACTIVITIES === 'true';
+// Live push is ON by default — only an explicit 'false' disables it.
+const ENABLED = process.env.SAP_PUSH_CALL_ACTIVITIES !== 'false';
 const ACTIVITY_TYPE = process.env.SAP_CALL_ACTIVITY_TYPE
   ? Number(process.env.SAP_CALL_ACTIVITY_TYPE)
   : undefined;
@@ -60,8 +64,11 @@ function fmt(when) {
 
 /**
  * Push one call attempt to SAP as a Conversation Activity linked to the
- * opportunity stage — fire-and-forget.
- * Resolves (never rejects); on failure it marks the row 'failed' for retry.
+ * opportunity stage — LIVE (the caller awaits this).
+ * Resolves (never rejects) with a status the caller can return to the UI:
+ *   { synced: true,  activityCode }                    — created in SAP
+ *   { synced: false, skipped: true }                   — disabled / missing ids
+ *   { synced: false, error: '<message>' }              — SAP rejected it (row marked 'failed')
  *
  * @param {object}  args
  * @param {object}  args.db            — telecaller MySQL pool (req.db.telecaller)
@@ -85,7 +92,9 @@ export async function pushAttemptActivity({
   attemptedBy,
   attemptedAt = new Date(),
 }) {
-  if (!ENABLED || !BASE_URL || !oppId || !cardCode) return;
+  if (!ENABLED || !BASE_URL || !oppId || !cardCode) {
+    return { synced: false, skipped: true };
+  }
 
   const markFailed = () => {
     if (db && attemptId) {
@@ -152,11 +161,14 @@ export async function pushAttemptActivity({
         [activityCode, attemptId],
       );
     }
+    return { synced: true, activityCode };
   } catch (err) {
+    const message = sapErr(err);
     console.warn(
       `[sap-activity] push failed for opp ${oppId} (attempt #${attemptNumber}):`,
-      sapErr(err),
+      message,
     );
     markFailed();
+    return { synced: false, error: message };
   }
 }
