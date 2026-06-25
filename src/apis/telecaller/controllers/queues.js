@@ -10,7 +10,8 @@
 // frontend repository layer can drop its mock fixtures without remapping.
 
 import { getBpBatch } from '../../../utils/sapBpCache.js';
-import { projectClosure } from './drip.js';
+import { projectClosure, TRACK_CADENCE_DAYS } from './drip.js';
+import { DRIP_CONTENT } from './dripContent.js';
 
 const promiseQuery = (pool, sql, params = []) =>
   new Promise((resolve, reject) => {
@@ -326,6 +327,77 @@ export const getSixMonthQueue = async (req, res) => {
       [req.user?.username || ''],
     );
     res.json({ success: true, data: rows });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+};
+
+// Find the NEXT call touch a drip lead will surface for, and the date it falls on.
+// Drip tracks interleave WhatsApp touches with periodic 'call' anchors (dripContent.js);
+// the drip engine only materialises the drip_anchor call_nudge when that touch comes
+// due, so this looks AHEAD from the current index to the next call touch and projects
+// its date from next_message_at + the cadence gap. Returns null if no call touch remains.
+const nextDripCall = (track, currentIndex, nextMessageAt) => {
+  const cadence = TRACK_CADENCE_DAYS[track];
+  const content = DRIP_CONTENT[track];
+  if (!cadence || !content) return null;
+  const idx = Math.max(0, Number(currentIndex) || 0);
+  const anchor = nextMessageAt ? new Date(nextMessageAt) : new Date();
+  for (let i = idx; i < content.length; i++) {
+    if (content[i]?.channel === 'call') {
+      const gapDays = Math.max(0, (cadence[i] ?? cadence[cadence.length - 1]) - (cadence[idx] ?? 0));
+      const at = new Date(anchor.getTime() + gapDays * 86_400_000);
+      return { touchIndex: i, at, label: content[i].label || `Call touch ${i + 1}`, dripDay: cadence[i] ?? null };
+    }
+  }
+  return null;
+};
+
+// Upcoming drip CALLS — the forward schedule of every active drip lead's next call
+// anchor (date + which drip day), so the rep can see what's coming before the day it
+// drops into Calls Due. Powers the "Upcoming Drip Calls" modal on the Calls Due tab.
+export const getUpcomingDripCalls = async (req, res) => {
+  try {
+    const rows = await promiseQuery(
+      req.db.telecaller,
+      `SELECT d.opportunity_doc_entry AS id, d.track, d.current_message_index, d.next_message_at,
+              le.equipment_interest AS equipment, le.customer_name, le.phone, le.whatsapp_number,
+              le.customer_card_code
+       FROM drip_sequence_state d
+       JOIN lead_extensions le ON le.opportunity_doc_entry = d.opportunity_doc_entry
+       WHERE d.status = 'active'
+         AND le.assigned_to = ?
+         AND le.dormant_since IS NULL
+         AND le.stage NOT IN ('won','lost','closed_won','closed_lost','archived')
+       ORDER BY d.next_message_at ASC`,
+      [req.user?.username || ''],
+    );
+
+    const cardCodes = rows.map((r) => r.customer_card_code).filter(Boolean);
+    const bpMap = cardCodes.length ? await getBpBatch(cardCodes) : new Map();
+
+    const out = rows
+      .map((r) => {
+        const next = nextDripCall(r.track, r.current_message_index, r.next_message_at);
+        if (!next) return null; // only WhatsApp touches left — no upcoming call
+        const bp = bpMap.get(r.customer_card_code);
+        return {
+          id: r.id,
+          customer_name: r.customer_name || bp?.cardName || null,
+          phone: r.phone || bp?.phone || '',
+          whatsapp_number: r.whatsapp_number || null,
+          equipment: r.equipment || null,
+          track: r.track,
+          messages_sent: r.current_message_index,
+          next_call_at: next.at,
+          call_label: next.label,
+          drip_day: next.dripDay,
+        };
+      })
+      .filter(Boolean)
+      .sort((a, b) => new Date(a.next_call_at) - new Date(b.next_call_at));
+
+    res.json({ success: true, data: out });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
   }
