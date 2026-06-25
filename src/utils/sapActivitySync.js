@@ -16,11 +16,14 @@
 //                                     (discover via GET {BASE_URL}/ActivityTypes).
 //   SAP_CALL_ACTIVITY_ENUM=<name>   — optional BoActivities override (default below).
 //
-// Stage linking is NATIVE here: the Activity entity exposes SalesOpportunityId +
-// SalesOpportunityLine, so we pin the call straight onto the opportunity's current
-// stage row in the POST — no fragile SalesOpportunitiesLines PATCH. We GET the
-// opportunity once to read the current stage line (CurrentStageNo) and its
-// SalesPerson (for HandledBy, since the owner code isn't persisted in MySQL).
+// Stage linking lives on the ACTIVITY side. The opportunity stage line (OPR1) has
+// NO activity column (verified live: its fields are LineNum/StageKey/PercentageRate/…),
+// so we link via the Activity entity's SalesOpportunityId + SalesOpportunityLine —
+// that pins the call onto the opportunity's current stage (the "Activities" arrow on
+// the Stages tab). We GET the opportunity once to read the current stage line
+// (CurrentStageNo → LineNum) and its SalesPerson (for HandledBy). The create is
+// self-healing — if SAP rejects any one property it strips just that field and
+// retries — mirroring chesa_api_gateway's proven PostActivity.
 
 import { sapRequest } from './SapLogin.js';
 import { TELECALLER_SAP_DB } from '../config/apiConfigSetup.js';
@@ -104,10 +107,11 @@ export async function pushAttemptActivity({
   };
 
   try {
-    // GET the opportunity once: pick the current stage line (to pin the activity
+    // GET the opportunity once: pick the current stage line (to LINK the activity
     // onto) and its SalesPerson (for HandledBy). Non-fatal if it fails — we still
-    // create the activity linked to the opportunity, just without a stage line.
-    let stageLine;
+    // create the activity against the BP, just without the stage link.
+    let opp = {};
+    let stageLineNum;
     let handledBy;
     try {
       const oppRes = await sapRequest({
@@ -115,22 +119,28 @@ export async function pushAttemptActivity({
         method: 'get',
         url: `${BASE_URL}/SalesOpportunities(${oppId})`,
       });
-      const opp = oppRes.data || {};
+      opp = oppRes.data || {};
       const lines = opp.SalesOpportunitiesLines || [];
       // CurrentStageNo points at the active stage's LineNum; fall back to the last line.
       const current =
         lines.find((l) => l.LineNum === opp.CurrentStageNo) || lines[lines.length - 1];
-      stageLine = current?.LineNum;
+      stageLineNum = current?.LineNum;
       handledBy = current?.SalesPerson;
     } catch (err) {
       console.warn(`[sap-activity] opp ${oppId} line fetch failed:`, sapErr(err));
     }
 
     const { date, time } = fmt(attemptedAt);
+    // The opportunity-stage link lives on the ACTIVITY side: the stage line (OPR1)
+    // has NO activity column (verified live — its fields are LineNum/StageKey/…), so
+    // the Activity entity's SalesOpportunityId + SalesOpportunityLine are what pin the
+    // call onto the opportunity's current stage (the "Activities" arrow on the Stages
+    // tab). We send them on the POST and read back the created activity.
     const payload = {
       CardCode: cardCode,
       Activity: ACTIVITY_ENUM,
       ...(ACTIVITY_TYPE !== undefined ? { ActivityType: ACTIVITY_TYPE } : {}),
+      Subject: `Call #${attemptNumber} - ${OUTCOME_LABEL[outcome] || outcome}`.slice(0, 50),
       Details: `Call #${attemptNumber} - ${OUTCOME_LABEL[outcome] || outcome}`.slice(0, 50),
       Notes: [notes, `Logged by ${attemptedBy || 'unknown'} via Ashva CRM`]
         .filter(Boolean)
@@ -138,19 +148,50 @@ export async function pushAttemptActivity({
       ActivityDate: date,
       ActivityTime: time,
       Closed: 'tYES', // the call already happened
-      // Native opportunity-stage link (Activity entity fields).
       SalesOpportunityId: oppId,
-      ...(stageLine != null ? { SalesOpportunityLine: stageLine } : {}),
+      ...(stageLineNum != null ? { SalesOpportunityLine: stageLineNum } : {}),
       ...(handledBy ? { HandledBy: handledBy } : {}),
     };
 
-    const created = await sapRequest({
-      dbType: TELECALLER_SAP_DB,
-      method: 'post',
-      url: `${BASE_URL}/Activities`,
-      data: payload,
-    });
-    const activityCode = created.data?.ActivityCode ?? null;
+    // Resilient create — if SAP rejects a specific property ("Property 'X' … is
+    // invalid") or a bad HandledBy / ActivityType, strip exactly that field and
+    // retry, so a single unsupported field on this instance can never lose the whole
+    // activity. Mirrors chesa_api_gateway's proven PostActivity self-healing.
+    let created = null;
+    let lastErr = null;
+    let oppLinked = payload.SalesOpportunityId !== undefined;
+    for (let attempt = 0; attempt < 5; attempt++) {
+      try {
+        created = await sapRequest({
+          dbType: TELECALLER_SAP_DB,
+          method: 'post',
+          url: `${BASE_URL}/Activities`,
+          data: payload,
+        });
+        lastErr = null;
+        break;
+      } catch (err) {
+        lastErr = err;
+        const msg = sapErr(err) || '';
+        let fixed = false;
+        // Generic: SAP names the offending property — drop just that one and retry.
+        const propM = msg.match(/Property '([^']+)'/i);
+        if (propM && payload[propM[1]] !== undefined) {
+          if (propM[1] === 'SalesOpportunityId' || propM[1] === 'SalesOpportunityLine') oppLinked = false;
+          delete payload[propM[1]];
+          fixed = true;
+        } else if ((msg.includes('User does not exist') || msg.includes('AttendUser')) && payload.HandledBy != null) {
+          delete payload.HandledBy; fixed = true;
+        } else if ((msg.includes('activity type') || msg.includes('CntctType')) && payload.ActivityType !== undefined) {
+          delete payload.ActivityType; fixed = true;
+        }
+        if (!fixed) break; // unknown error — stop retrying
+        console.warn(`[sap-activity] retry ${attempt + 1} after SAP error: ${msg}`);
+      }
+    }
+    if (!created) throw lastErr || new Error('activity create failed');
+
+    const activityCode = created.data?.ActivityCode ?? created.data?.ClgCode ?? null;
 
     if (db && attemptId) {
       await promiseQuery(
@@ -161,7 +202,7 @@ export async function pushAttemptActivity({
         [activityCode, attemptId],
       );
     }
-    return { synced: true, activityCode };
+    return { synced: true, activityCode, oppLinked };
   } catch (err) {
     const message = sapErr(err);
     console.warn(
