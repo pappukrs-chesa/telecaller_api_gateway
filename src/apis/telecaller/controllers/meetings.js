@@ -17,6 +17,10 @@ import { TELECALLER_SAP_DB } from '../../../config/apiConfigSetup.js';
 import { performHandover } from '../../../utils/salesHandover.js';
 import { createDesignerFeeLink, DESIGNER_FEE_AMOUNT } from '../../../services/paymentLink.js';
 
+// SAP Service Layer base (best-effort BP address patch on physical-meeting booking).
+// Without this declaration the physical-meeting handler threw "BASE_URL is not defined".
+const BASE_URL = process.env.BASE_URL;
+
 const promiseQuery = (pool, sql, params = []) =>
   new Promise((resolve, reject) => {
     pool.query(sql, params, (err, rows) => (err ? reject(err) : resolve(rows)));
