@@ -37,6 +37,36 @@ const replyFields = (oppCol) => `
          (SELECT wi.intent FROM whatsapp_inbound wi
             WHERE wi.opportunity_doc_entry = ${oppCol} ORDER BY wi.received_at DESC LIMIT 1) AS last_inbound_intent`;
 
+// The lead's MOST RECENT call disposition (for "Last: <outcome>" / "Fresh call" on
+// the Calls-Due + Upcoming surfaces). Restricted to genuine CALL rows (call/retry_call)
+// so a whatsapp_recovery 'replied' row can't masquerade as the last call outcome.
+// Returns NULL when the lead has never been called → the FE shows "Fresh call".
+// `oppCol` is a trusted column reference, never user input.
+const lastOutcomeFields = (oppCol) => `
+         (SELECT la.outcome FROM lead_attempts la
+            WHERE la.opportunity_doc_entry = ${oppCol} AND la.attempt_type IN ('call','retry_call')
+            ORDER BY la.attempted_at DESC, la.id DESC LIMIT 1) AS last_outcome,
+         (SELECT la.attempted_at FROM lead_attempts la
+            WHERE la.opportunity_doc_entry = ${oppCol} AND la.attempt_type IN ('call','retry_call')
+            ORDER BY la.attempted_at DESC, la.id DESC LIMIT 1) AS last_outcome_at`;
+
+// Shared SAP BP enrichment for the "thin" segment queues (dormant / reactivation /
+// requalification / six-month): fill customer_name + phone from the BP cache when the
+// MySQL columns are null, so every segment row shows the same identity as the Active
+// pipeline. Rows must SELECT le.customer_card_code (+ customer_name, phone) for this.
+const enrichIdentity = async (rows) => {
+  const cardCodes = rows.map((r) => r.customer_card_code).filter(Boolean);
+  const bpMap = cardCodes.length ? await getBpBatch(cardCodes) : new Map();
+  return rows.map((r) => {
+    const bp = bpMap.get(r.customer_card_code);
+    return {
+      ...r,
+      customer_name: r.customer_name || bp?.cardName || null,
+      phone: r.phone || bp?.phone || null,
+    };
+  });
+};
+
 export const getPipelineQueue = async (req, res) => {
   try {
     const rows = await promiseQuery(
@@ -200,19 +230,24 @@ export const getDormantQueue = async (req, res) => {
     const rows = await promiseQuery(
       req.db.telecaller,
       `SELECT
-         opportunity_doc_entry AS id,
-         DATEDIFF(NOW(), dormant_since) AS dormant_days,
-         archive_reason AS reason
-       FROM lead_extensions
-       WHERE dormant_since IS NOT NULL
-         AND assigned_to = ?
+         le.opportunity_doc_entry AS id,
+         le.customer_name,
+         le.phone,
+         le.equipment_interest AS equipment,
+         le.customer_card_code,
+         DATEDIFF(NOW(), le.dormant_since) AS dormant_days,
+         le.archive_reason AS reason,
+${replyFields('le.opportunity_doc_entry')}
+       FROM lead_extensions le
+       WHERE le.dormant_since IS NOT NULL
+         AND le.assigned_to = ?
          -- One home per lead: 24-month re-touch (already-purchased) leads live in the
          -- Long-cycle / 6+ Month re-touch pool, NOT here — so they don't double-show.
-         AND NOT (reactivate_by IS NOT NULL AND archive_reason LIKE '%24-month re-touch%')
-       ORDER BY dormant_since DESC`,
+         AND NOT (le.reactivate_by IS NOT NULL AND le.archive_reason LIKE '%24-month re-touch%')
+       ORDER BY le.dormant_since DESC`,
       [req.user?.username || ''],
     );
-    res.json({ success: true, data: rows });
+    res.json({ success: true, data: await enrichIdentity(rows) });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
   }
@@ -224,18 +259,22 @@ export const getReactivationQueue = async (req, res) => {
     const rows = await promiseQuery(
       req.db.telecaller,
       `SELECT
-         opportunity_doc_entry AS id,
-         equipment_interest   AS equipment,
-         handed_off_at        AS handed_back_at,
-         handoff_from         AS handed_back_by,
-         archive_reason       AS reason
-       FROM lead_extensions
-       WHERE stage = 'handed_back'
-         AND assigned_to = ?
-       ORDER BY handed_off_at DESC`,
+         le.opportunity_doc_entry AS id,
+         le.customer_name,
+         le.phone,
+         le.equipment_interest   AS equipment,
+         le.customer_card_code,
+         le.handed_off_at        AS handed_back_at,
+         le.handoff_from         AS handed_back_by,
+         le.archive_reason       AS reason,
+${replyFields('le.opportunity_doc_entry')}
+       FROM lead_extensions le
+       WHERE le.stage = 'handed_back'
+         AND le.assigned_to = ?
+       ORDER BY le.handed_off_at DESC`,
       [req.user?.username || ''],
     );
-    res.json({ success: true, data: rows });
+    res.json({ success: true, data: await enrichIdentity(rows) });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
   }
@@ -247,14 +286,16 @@ export const getRequalificationQueue = async (req, res) => {
   try {
     const rows = await promiseQuery(
       req.db.telecaller,
-      `SELECT opportunity_doc_entry AS id, equipment_interest AS equipment,
-              requalify_reason AS reason, requalify_at, timeline
-       FROM lead_extensions
-       WHERE requalify_pending = TRUE AND assigned_to = ?
-       ORDER BY requalify_at DESC`,
+      `SELECT le.opportunity_doc_entry AS id, le.customer_name, le.phone,
+              le.equipment_interest AS equipment, le.customer_card_code,
+              le.requalify_reason AS reason, le.requalify_at, le.timeline,
+${replyFields('le.opportunity_doc_entry')}
+       FROM lead_extensions le
+       WHERE le.requalify_pending = TRUE AND le.assigned_to = ?
+       ORDER BY le.requalify_at DESC`,
       [req.user?.username || ''],
     );
-    res.json({ success: true, data: rows });
+    res.json({ success: true, data: await enrichIdentity(rows) });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
   }
@@ -270,7 +311,8 @@ export const getCallingQueue = async (req, res) => {
               COALESCE(cn.assigned_to, le.assigned_to) AS assigned_to,
               le.equipment_interest AS equipment, le.phone, le.whatsapp_number, le.customer_card_code,
               le.customer_name,
-${replyFields('cn.opportunity_doc_entry')}
+${replyFields('cn.opportunity_doc_entry')},
+${lastOutcomeFields('cn.opportunity_doc_entry')}
        FROM call_nudges cn
        JOIN lead_extensions le ON le.opportunity_doc_entry = cn.opportunity_doc_entry
        WHERE cn.status = 'pending'
@@ -300,6 +342,8 @@ ${replyFields('cn.opportunity_doc_entry')}
         last_inbound_at: r.last_inbound_at,
         last_inbound_body: r.last_inbound_body,
         last_inbound_intent: r.last_inbound_intent,
+        last_outcome: r.last_outcome || null,
+        last_outcome_at: r.last_outcome_at || null,
       };
     });
 
@@ -313,7 +357,8 @@ ${replyFields('cn.opportunity_doc_entry')}
     const dripRows = await promiseQuery(
       req.db.telecaller,
       `SELECT d.opportunity_doc_entry AS id, d.track, d.current_message_index, d.next_message_at,
-              le.equipment_interest AS equipment, le.phone, le.whatsapp_number, le.customer_card_code, le.customer_name
+              le.equipment_interest AS equipment, le.phone, le.whatsapp_number, le.customer_card_code, le.customer_name,
+${lastOutcomeFields('d.opportunity_doc_entry')}
        FROM drip_sequence_state d
        JOIN lead_extensions le ON le.opportunity_doc_entry = d.opportunity_doc_entry
        WHERE d.status = 'active' AND d.next_message_at < (CURDATE() + INTERVAL 1 DAY)
@@ -337,6 +382,7 @@ ${replyFields('cn.opportunity_doc_entry')}
         phone: r.phone || bp?.phone || '',
         whatsapp_number: r.whatsapp_number || null,
         has_unread_reply: false, last_inbound_at: null, last_inbound_body: null, last_inbound_intent: null,
+        last_outcome: r.last_outcome || null, last_outcome_at: r.last_outcome_at || null,
       });
     }
 
@@ -359,13 +405,17 @@ export const getSixMonthQueue = async (req, res) => {
       req.db.telecaller,
       `SELECT
          le.opportunity_doc_entry AS id,
+         le.customer_name,
+         le.phone,
+         le.customer_card_code,
          le.equipment_interest   AS equipment,
          le.source,
          le.timeline,
          le.reactivate_by,
          le.archive_reason       AS reason,
          COALESCE(cr.reactivation_flag, le.reactivation_flag) AS reactivation_flag,
-         (le.reactivate_by IS NOT NULL AND le.archive_reason LIKE '%24-month re-touch%') AS retouch
+         (le.reactivate_by IS NOT NULL AND le.archive_reason LIKE '%24-month re-touch%') AS retouch,
+${replyFields('le.opportunity_doc_entry')}
        FROM lead_extensions le
        LEFT JOIN closure_records cr ON cr.opportunity_doc_entry = le.opportunity_doc_entry
        WHERE le.assigned_to = ?
@@ -379,7 +429,7 @@ export const getSixMonthQueue = async (req, res) => {
        ORDER BY le.reactivate_by ASC, le.updated_at DESC`,
       [req.user?.username || ''],
     );
-    res.json({ success: true, data: rows });
+    res.json({ success: true, data: await enrichIdentity(rows) });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
   }
@@ -433,7 +483,8 @@ export const getUpcomingDripCalls = async (req, res) => {
     const schedRows = await promiseQuery(
       req.db.telecaller,
       `SELECT cn.opportunity_doc_entry AS id, cn.reason, cn.scheduled_at, cn.slot,
-              le.equipment_interest AS equipment, le.customer_name, le.phone, le.whatsapp_number, le.customer_card_code
+              le.equipment_interest AS equipment, le.customer_name, le.phone, le.whatsapp_number, le.customer_card_code,
+${lastOutcomeFields('cn.opportunity_doc_entry')}
        FROM call_nudges cn
        JOIN lead_extensions le ON le.opportunity_doc_entry = cn.opportunity_doc_entry
        WHERE cn.status = 'pending'
@@ -450,7 +501,8 @@ export const getUpcomingDripCalls = async (req, res) => {
       req.db.telecaller,
       `SELECT d.opportunity_doc_entry AS id, d.track, d.current_message_index, d.next_message_at,
               le.equipment_interest AS equipment, le.customer_name, le.phone, le.whatsapp_number,
-              le.customer_card_code
+              le.customer_card_code,
+${lastOutcomeFields('d.opportunity_doc_entry')}
        FROM drip_sequence_state d
        JOIN lead_extensions le ON le.opportunity_doc_entry = d.opportunity_doc_entry
        WHERE d.status = 'active'
@@ -474,6 +526,8 @@ export const getUpcomingDripCalls = async (req, res) => {
         phone: r.phone || bp?.phone || '',
         whatsapp_number: r.whatsapp_number || null,
         equipment: r.equipment || null,
+        last_outcome: r.last_outcome || null,
+        last_outcome_at: r.last_outcome_at || null,
       };
     });
 
@@ -490,6 +544,8 @@ export const getUpcomingDripCalls = async (req, res) => {
           equipment: r.equipment || null,
           track: r.track,
           messages_sent: r.current_message_index,
+          last_outcome: r.last_outcome || null,
+          last_outcome_at: r.last_outcome_at || null,
           calls: calls.map((c) => ({
             at: c.at, label: c.label, drip_day: c.dripDay, touch_index: c.touchIndex,
           })),
