@@ -35,7 +35,23 @@ const replyFields = (oppCol) => `
          (SELECT wi.body FROM whatsapp_inbound wi
             WHERE wi.opportunity_doc_entry = ${oppCol} ORDER BY wi.received_at DESC LIMIT 1) AS last_inbound_body,
          (SELECT wi.intent FROM whatsapp_inbound wi
-            WHERE wi.opportunity_doc_entry = ${oppCol} ORDER BY wi.received_at DESC LIMIT 1) AS last_inbound_intent`;
+            WHERE wi.opportunity_doc_entry = ${oppCol} ORDER BY wi.received_at DESC LIMIT 1) AS last_inbound_intent,
+         (${awaitingReplyExpr(oppCol)}) AS awaiting_reply`;
+
+// A lead is "awaiting a reply" when the customer's latest inbound arrived AFTER the
+// rep's last MANUAL WhatsApp reply (or there's been no manual reply yet) — STOP
+// opt-outs excluded. Merely opening/seeing the thread does NOT clear this; only
+// sending a reply (which logs a 'manual' whatsapp_messages row, newer than the
+// inbound) does. This drives the awaiting-reply nav counts and the row "Needs reply"
+// badge. `oppCol` is a trusted column reference, never user input.
+const awaitingReplyExpr = (oppCol) => `EXISTS (
+           SELECT 1 FROM whatsapp_inbound awi
+            WHERE awi.opportunity_doc_entry = ${oppCol}
+              AND (awi.intent IS NULL OR awi.intent <> 'stop')
+              AND awi.received_at > COALESCE(
+                (SELECT MAX(awm.sent_at) FROM whatsapp_messages awm
+                   WHERE awm.opportunity_doc_entry = ${oppCol} AND awm.message_type = 'manual'),
+                '1970-01-01 00:00:00'))`;
 
 // The lead's MOST RECENT call disposition (for "Last: <outcome>" / "Fresh call" on
 // the Calls-Due + Upcoming surfaces). Restricted to genuine CALL rows (call/retry_call)
@@ -339,6 +355,7 @@ ${lastOutcomeFields('cn.opportunity_doc_entry')}
         phone: r.phone || bp?.phone || '',
         whatsapp_number: r.whatsapp_number || null,
         has_unread_reply: !!r.has_unread_reply,
+        awaiting_reply: !!r.awaiting_reply,
         last_inbound_at: r.last_inbound_at,
         last_inbound_body: r.last_inbound_body,
         last_inbound_intent: r.last_inbound_intent,
@@ -381,7 +398,7 @@ ${lastOutcomeFields('d.opportunity_doc_entry')}
         customer_name: r.customer_name || bp?.cardName || null,
         phone: r.phone || bp?.phone || '',
         whatsapp_number: r.whatsapp_number || null,
-        has_unread_reply: false, last_inbound_at: null, last_inbound_body: null, last_inbound_intent: null,
+        has_unread_reply: false, awaiting_reply: false, last_inbound_at: null, last_inbound_body: null, last_inbound_intent: null,
         last_outcome: r.last_outcome || null, last_outcome_at: r.last_outcome_at || null,
       });
     }
@@ -651,6 +668,29 @@ export const getQueueCounts = async (req, res) => {
       [owner],
     );
 
+    // WhatsApp awaiting-reply badges — leads whose customer replied and the rep has
+    // NOT yet replied back (viewing doesn't clear it; only sending a reply does).
+    // Scoped to each surface: Pipeline counts active leads awaiting a reply; Calls Due
+    // counts those that also have a pending call_nudge. These replace the raw queue-size
+    // badges on the Calls Due / Pipeline nav items.
+    const [pipelineAwaitingReply] = await promiseQuery(
+      req.db.telecaller,
+      `SELECT COUNT(*) AS n FROM lead_extensions le
+        WHERE le.assigned_to = ?
+          AND le.stage NOT IN ('won','lost','closed_won','closed_lost','dormant','archived')
+          AND ${awaitingReplyExpr('le.opportunity_doc_entry')}`,
+      [owner],
+    );
+    const [callsDueAwaitingReply] = await promiseQuery(
+      req.db.telecaller,
+      `SELECT COUNT(DISTINCT cn.opportunity_doc_entry) AS n FROM call_nudges cn
+         JOIN lead_extensions le ON le.opportunity_doc_entry = cn.opportunity_doc_entry
+        WHERE cn.status = 'pending' AND COALESCE(cn.assigned_to, le.assigned_to) = ?
+          AND le.dormant_since IS NULL
+          AND ${awaitingReplyExpr('cn.opportunity_doc_entry')}`,
+      [owner],
+    );
+
     // Amendment 2 (Theme 6) — brand-new leads with ZERO activity past the 24h mark.
     const [neglected] = await promiseQuery(
       req.db.telecaller,
@@ -676,6 +716,8 @@ export const getQueueCounts = async (req, res) => {
         archived: archived.n,
         requalification: requalification.n,
         callsDue: callsDue.n,
+        callsDueAwaitingReply: callsDueAwaitingReply.n,
+        pipelineAwaitingReply: pipelineAwaitingReply.n,
         reTouch: reTouch.n,
         neglected: neglected.n,
       },

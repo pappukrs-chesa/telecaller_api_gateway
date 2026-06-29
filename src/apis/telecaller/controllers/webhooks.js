@@ -11,7 +11,7 @@
 import crypto from 'crypto';
 
 import { followUpQueue, safeAdd } from '../../../queues/index.js';
-import { sendWhatsAppTemplate } from '../../../utils/whatsappClient.js';
+import { sendWhatsAppTemplate, sendWhatsAppText } from '../../../utils/whatsappClient.js';
 import { classifyInbound } from './whatsappClassifier.js';
 import { pushStageToSap } from '../../../utils/sapStageSync.js';
 
@@ -293,6 +293,25 @@ export async function handleInboundMessage(pool, message) {
     );
     if (recent) { oppId = recent.opportunity_doc_entry; msgType = recent.message_type; }
   }
+  // Last resort — match by the LEAD's own stored number. A customer can reply to a
+  // message we never logged in whatsapp_messages, or message us first (before any
+  // outbound) — e.g. an unprompted "Please call me Monday at 3pm". Match the inbound
+  // to whichever lead owns this phone (last-10 digits, ignoring +country-code) so the
+  // reply lands in that lead's Replies thread instead of falling to "unmatched".
+  if (oppId == null) {
+    const last10 = String(from).replace(/\D/g, '').slice(-10);
+    if (last10.length === 10) {
+      const like = `%${last10}`;
+      const [byPhone] = await promiseQuery(
+        pool,
+        `SELECT opportunity_doc_entry FROM lead_extensions
+          WHERE phone LIKE ? OR whatsapp_number LIKE ?
+          ORDER BY updated_at DESC LIMIT 1`,
+        [like, like],
+      );
+      if (byPhone) { oppId = byPhone.opportunity_doc_entry; msgType = null; }
+    }
+  }
 
   // P4.0/P4.9 — persist every inbound; UNIQUE wa_message_id dedups Meta
   // redeliveries. P4.8 — unmatched inbound (oppId NULL) is still kept for the
@@ -489,6 +508,82 @@ export const ackInboundReplies = async (req, res) => {
     return res.json({ success: true, acknowledged: result.affectedRows || 0 });
   } catch (err) {
     console.error('[whatsapp-webhook] ack replies failed:', err.message);
+    return res.status(500).json({ success: false, message: err.message });
+  }
+};
+
+// Two-way reply — the rep types a free-text WhatsApp message to the customer from the
+// lead's Replies thread (POST /leads/:id/replies/send). Meta only permits free-text
+// within 24h of the customer's last inbound (the "customer-care window") — that guard
+// lives in sendWhatsAppText, surfaced here as a 409 WINDOW_CLOSED so the UI can disable
+// the composer. The send is logged to whatsapp_messages as a 'manual' row so it threads
+// into the conversation and (being newer than the inbound) clears the lead's
+// awaiting-reply count. Opt-out is protective — blocked outright.
+export const sendReply = async (req, res) => {
+  const oppId = Number(req.params.id);
+  const text = String(req.body?.text ?? '').trim();
+  if (!Number.isFinite(oppId)) return res.status(400).json({ success: false, message: 'Bad lead id' });
+  if (!text) return res.status(400).json({ success: false, message: 'Message text is required' });
+  if (text.length > 4096) return res.status(400).json({ success: false, message: 'Message too long (max 4096 characters)' });
+
+  const pool = req.db.telecaller;
+  try {
+    const [lead] = await promiseQuery(
+      pool,
+      `SELECT phone, whatsapp_number, last_inbound_at, whatsapp_opted_out
+         FROM lead_extensions WHERE opportunity_doc_entry = ? LIMIT 1`,
+      [oppId],
+    );
+    if (!lead) return res.status(404).json({ success: false, message: 'Lead not found' });
+    if (lead.whatsapp_opted_out) {
+      return res.status(409).json({ success: false, code: 'OPTED_OUT', message: 'Customer opted out of WhatsApp — cannot send.' });
+    }
+    const to = lead.whatsapp_number || lead.phone;
+    if (!to) return res.status(400).json({ success: false, code: 'NO_PHONE', message: 'No phone number on file for this lead.' });
+
+    // 24h-window basis = the lead's most-recent ACTUAL inbound, not the denormalized
+    // last_inbound_at column (which can be stale/null — e.g. phone-matched backfill rows
+    // never refreshed it). This keeps the gate honest even when the column lags.
+    const [winRow] = await promiseQuery(
+      pool,
+      `SELECT MAX(received_at) AS last_in FROM whatsapp_inbound WHERE opportunity_doc_entry = ?`,
+      [oppId],
+    );
+    const lastInboundAt = winRow?.last_in || lead.last_inbound_at || null;
+
+    let result;
+    try {
+      result = await sendWhatsAppText({ to, body: text, lastInboundAt });
+    } catch (e) {
+      if (e.code === 'WINDOW_CLOSED') {
+        return res.status(409).json({ success: false, code: 'WINDOW_CLOSED', message: 'Outside the 24h reply window — the customer must message again before you can send free text.' });
+      }
+      if (e.code === 'INVALID_RECIPIENT') {
+        return res.status(400).json({ success: false, code: 'INVALID_RECIPIENT', message: 'The phone number on file is invalid.' });
+      }
+      throw e;
+    }
+
+    // Thread it into the conversation (text lives in payload — whatsapp_messages has no
+    // body column; quotation/drip/recovery rows carry their template name instead).
+    await promiseQuery(
+      pool,
+      `INSERT INTO whatsapp_messages
+         (opportunity_doc_entry, phone, template_name, message_type, whatsapp_message_id, payload)
+       VALUES (?, ?, 'manual_reply', 'manual', ?, ?)`,
+      [oppId, to, result.messageId || null, JSON.stringify({ text, sentBy: req.user?.username || null })],
+    );
+    // Replying implies the rep has read the thread — clear the unread badge too.
+    await promiseQuery(
+      pool,
+      `UPDATE whatsapp_inbound SET acknowledged_at = NOW() WHERE opportunity_doc_entry = ? AND acknowledged_at IS NULL`,
+      [oppId],
+    ).catch((e) => console.warn('[whatsapp-webhook] ack-on-reply failed:', e.message));
+
+    console.log(`[whatsapp-webhook] manual reply to lead ${oppId} by ${req.user?.username || '?'}${result.dryRun ? ' (dry-run)' : ''}`);
+    return res.json({ success: true, data: { messageId: result.messageId || null, dryRun: !!result.dryRun, text } });
+  } catch (err) {
+    console.error('[whatsapp-webhook] sendReply failed:', err.message);
     return res.status(500).json({ success: false, message: err.message });
   }
 };

@@ -68,9 +68,9 @@ export const getLeadDetail = async (req, res) => {
       ),
       promiseQuery(
         req.db.telecaller,
-        `SELECT id, template_name, message_type, sent_at, whatsapp_message_id
+        `SELECT id, template_name, message_type, sent_at, delivered_at, read_at, whatsapp_message_id, payload
          FROM whatsapp_messages WHERE opportunity_doc_entry = ?
-         ORDER BY sent_at DESC LIMIT 20`,
+         ORDER BY sent_at DESC LIMIT 50`,
         [oppId],
       ),
       promiseQuery(
