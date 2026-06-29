@@ -12,6 +12,7 @@ import crypto from 'crypto';
 
 import { followUpQueue, safeAdd } from '../../../queues/index.js';
 import { sendWhatsAppTemplate, sendWhatsAppText } from '../../../utils/whatsappClient.js';
+import { publishConversation } from '../../../utils/conversationEvents.js';
 import { classifyInbound } from './whatsappClassifier.js';
 import { pushStageToSap } from '../../../utils/sapStageSync.js';
 
@@ -351,6 +352,13 @@ export async function handleInboundMessage(pool, message) {
     [oppId],
   );
 
+  // Live-push to the owning rep's dashboard (SSE) so the chat + awaiting-reply badge
+  // update the instant the reply lands — no manual refresh. Best-effort: resolve the owner
+  // inside its own try so a DB hiccup here can never abort the rest of the webhook batch.
+  let inboundOwner = 'unassigned';
+  try { inboundOwner = await ownerOf(pool, oppId); } catch (e) { console.warn('[whatsapp-webhook] ownerOf (SSE) failed:', e.message); }
+  publishConversation({ oppId, assignedTo: inboundOwner, direction: 'inbound', intent });
+
   // STOP always wins — opt-out + archive, even when routing is off (protective).
   if (intent === 'stop') {
     await applyStopOptOut(pool, oppId);
@@ -530,7 +538,7 @@ export const sendReply = async (req, res) => {
   try {
     const [lead] = await promiseQuery(
       pool,
-      `SELECT phone, whatsapp_number, last_inbound_at, whatsapp_opted_out
+      `SELECT phone, whatsapp_number, last_inbound_at, whatsapp_opted_out, assigned_to
          FROM lead_extensions WHERE opportunity_doc_entry = ? LIMIT 1`,
       [oppId],
     );
@@ -579,6 +587,10 @@ export const sendReply = async (req, res) => {
       `UPDATE whatsapp_inbound SET acknowledged_at = NOW() WHERE opportunity_doc_entry = ? AND acknowledged_at IS NULL`,
       [oppId],
     ).catch((e) => console.warn('[whatsapp-webhook] ack-on-reply failed:', e.message));
+
+    // Live-push so the chat thread re-renders the sent bubble + the awaiting-reply badge
+    // clears instantly across the rep's open tabs.
+    publishConversation({ oppId, assignedTo: lead.assigned_to || req.user?.username || null, direction: 'outbound' });
 
     console.log(`[whatsapp-webhook] manual reply to lead ${oppId} by ${req.user?.username || '?'}${result.dryRun ? ' (dry-run)' : ''}`);
     return res.json({ success: true, data: { messageId: result.messageId || null, dryRun: !!result.dryRun, text } });

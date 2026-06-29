@@ -42,6 +42,7 @@ import { closeLead, getClosureRecord } from '../controllers/closure.js';
 import { handoverToSales, getSalesPipeline, listSalesUsers } from '../controllers/handover.js';
 import { getDashboardAnalytics, getFlowOversight, getReconciliation } from '../controllers/analytics.js';
 import { getNotifications, getUnreadCount, markRead, markAllRead } from '../controllers/notifications.js';
+import { streamConversations } from '../controllers/stream.js';
 
 const router = express.Router();
 
@@ -53,6 +54,20 @@ router.get('/ping', (req, res) => res.json({ ok: true, module: 'telecaller' }));
 // The POST is signature-verified (DS.3) before the handler runs.
 router.get('/webhooks/whatsapp', whatsappWebhookVerify);
 router.post('/webhooks/whatsapp', verifyWhatsappSignature, whatsappWebhookHandler);
+
+// Live conversation SSE stream. Browser EventSource can't send an Authorization header,
+// so this ONE route accepts the JWT as ?token= via a tiny shim that synthesises the Bearer
+// header, then runs the SAME telecallerAuth verify. Declared ABOVE the global auth use()
+// so the shim runs first (and so ?token= stays scoped to exactly this endpoint — every
+// other route still requires a real Authorization header). DS: token in query is logged by
+// proxies; acceptable for SSE given the 12h JWT expiry.
+const tokenFromQuery = (req, _res, next) => {
+  if (!req.headers.authorization && typeof req.query.token === 'string' && req.query.token) {
+    req.headers.authorization = `Bearer ${req.query.token}`;
+  }
+  next();
+};
+router.get('/stream/conversations', tokenFromQuery, telecallerAuth, streamConversations);
 
 // ── Authenticated ───────────────────────────────────────────────────────
 router.use(telecallerAuth);
