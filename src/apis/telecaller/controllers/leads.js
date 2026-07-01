@@ -672,6 +672,58 @@ export const handBackLead = async (req, res) => {
   }
 };
 
+// POST /api/telecaller/leads/:id/unarchive-no-response — one-button revive: bring an
+// ARCHIVED lead back into the active pipeline as a NO-RESPONSE lead and flag it for a fresh
+// re-qualification. Deliberately minimal ("re-qualify only"): it does NOT re-seed first
+// contact, re-enter a drip, or schedule any nudge. The lead's existing no_response attempts
+// are left intact, so it re-appears in the No Response queue automatically; requalify_pending
+// puts it in the Re-qualification queue; and any inbound WhatsApp replies it received while
+// archived surface through the usual reply indicator on the row.
+export const unarchiveToNoResponse = async (req, res) => {
+  const oppId = Number(req.params.id);
+  if (!Number.isInteger(oppId)) {
+    return res.status(400).json({ success: false, message: 'Invalid lead id' });
+  }
+  try {
+    const [lead] = await promiseQuery(
+      req.db.telecaller,
+      `SELECT stage, dormant_since FROM lead_extensions WHERE opportunity_doc_entry = ? LIMIT 1`,
+      [oppId],
+    );
+    if (!lead) return res.status(404).json({ success: false, message: 'Lead not found' });
+    if (lead.dormant_since == null && lead.stage !== 'archived') {
+      return res.status(409).json({ success: false, error: 'not_archived', message: 'This lead is not archived.' });
+    }
+
+    const result = await promiseQuery(
+      req.db.telecaller,
+      `UPDATE lead_extensions
+          SET stage = 'new',
+              dormant_since = NULL,
+              archive_reason = NULL,
+              reactivate_by = NULL,
+              requalify_pending = TRUE,
+              requalify_reason = 'Un-archived — re-qualify',
+              requalify_at = NOW()
+        WHERE opportunity_doc_entry = ?`,
+      [oppId],
+    );
+    if (!result.affectedRows) return res.status(404).json({ success: false, message: 'Lead not found' });
+
+    // Mirror the active stage to SAP so the opportunity doesn't stay archived (best-effort).
+    pushStageToSap(oppId, 'new');
+
+    res.json({
+      success: true,
+      message: 'Lead un-archived to No Response and flagged for re-qualification',
+      data: { opportunityDocEntry: oppId },
+    });
+  } catch (err) {
+    console.error('unarchiveToNoResponse error:', err.message);
+    res.status(500).json({ success: false, message: err.message });
+  }
+};
+
 // PUT /api/telecaller/leads/:id/timeline — telecaller/manager/admin can move
 // in any direction; salespeople (Track 2) can only escalate urgency (never
 // downgrade). SOP §3: "Sales may not extend timelines."

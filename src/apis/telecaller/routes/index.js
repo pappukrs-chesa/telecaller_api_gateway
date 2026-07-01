@@ -10,7 +10,7 @@ import checkSession from '../../../middleware/CheckSession.js';
 import { TELECALLER_SAP_DB } from '../../../config/apiConfigSetup.js';
 
 import { login } from '../controllers/auth.js';
-import { createLead, updateLead, updateTimeline, verifyPhone, handBackLead } from '../controllers/leads.js';
+import { createLead, updateLead, updateTimeline, verifyPhone, handBackLead, unarchiveToNoResponse } from '../controllers/leads.js';
 import { logAttempt, editFirstAttempt } from '../controllers/attempts.js';
 import { qualifyLead } from '../controllers/qualification.js';
 import {
@@ -83,6 +83,8 @@ router.patch('/leads/:id', crmLockedGate, updateLead);
 router.put('/leads/:id/verify-phone', verifyPhone);
 router.put('/leads/:id/timeline', updateTimeline);
 router.post('/leads/:id/hand-back', phoneVerifiedGate, crmLockedGate, requireRole('sale_staff', 'coordinator', 'sale_head', 'manager', 'admin'), handBackLead);
+// One-button revive: un-archive a filed lead back to No Response + flag re-qualification.
+router.post('/leads/:id/unarchive-no-response', unarchiveToNoResponse);
 
 // Attempts + qualification — phoneVerifiedGate on attempts ensures
 // unverified leads cannot be called. Qualification endpoints are
