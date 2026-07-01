@@ -50,6 +50,45 @@ const OUTCOME_LABEL = {
   replied: 'Replied (WhatsApp)',
 };
 
+const NO_RESPONSE_EXHAUSTED_AT = 4;
+
+// Sub-outcome (the routing SUB-DECISION the rep made on this call) → human text that mirrors
+// the UI outcome-flow titles. This is what the SAP activity content must spell out beyond the
+// bare outcome — e.g. Engaged → "Yes, schedule physical meeting" vs "No, nurture drip".
+// ASCII-only separators so any B1 instance renders it cleanly.
+function subOutcomeLabel({ outcome, readyNow, notInterestedReason, callbackAt, attemptNumber }) {
+  switch (outcome) {
+    case 'engaged':
+      return readyNow ? 'Yes, schedule physical meeting' : 'No, nurture (Zoom or drip)';
+    case 'not_interested':
+      if (notInterestedReason === 'timing_budget') return 'Timing/budget - 6-month nurture + re-qualification';
+      if (notInterestedReason === 'already_purchased') return 'Already purchased - 24-month re-touch';
+      if (notInterestedReason === 'genuine_no') return 'Genuine no - archive';
+      return null;
+    case 'call_back_requested':
+      return callbackAt ? `Callback scheduled for ${fmtHuman(callbackAt)}` : 'Callback scheduled';
+    case 'no_response':
+      return attemptNumber >= NO_RESPONSE_EXHAUSTED_AT
+        ? 'No answer - exhausted (recovery then archive)'
+        : 'No answer - retry';
+    case 'wrong_number':
+      return 'Wrong number - calling locked';
+    case 'replied':
+      return 'Replied via WhatsApp';
+    default:
+      return null;
+  }
+}
+
+// Readable date-time for a callback (ASCII, en-IN). Falls back to the raw value if unparseable.
+function fmtHuman(when) {
+  const d = when instanceof Date ? when : new Date(when);
+  if (Number.isNaN(d.getTime())) return String(when);
+  return d.toLocaleString('en-IN', {
+    day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit',
+  });
+}
+
 const promiseQuery = (pool, sql, params = []) =>
   new Promise((resolve, reject) => {
     pool.query(sql, params, (err, rows) => (err ? reject(err) : resolve(rows)));
@@ -83,6 +122,10 @@ function fmt(when) {
  * @param {string} [args.notes]
  * @param {string} [args.attemptedBy]  — telecaller username
  * @param {Date|string} [args.attemptedAt]
+ * @param {boolean} [args.readyNow]              — engaged sub-decision (physical meeting vs nurture)
+ * @param {string}  [args.notInterestedReason]  — genuine_no | timing_budget | already_purchased
+ * @param {Date|string} [args.callbackAt]        — callback time (call_back_requested)
+ * @param {string}  [args.route]                — resolved route (when routing is armed)
  */
 export async function pushAttemptActivity({
   db,
@@ -94,6 +137,10 @@ export async function pushAttemptActivity({
   notes,
   attemptedBy,
   attemptedAt = new Date(),
+  readyNow = false,
+  notInterestedReason = null,
+  callbackAt = null,
+  route = null,
 }) {
   if (!ENABLED || !BASE_URL || !oppId || !cardCode) {
     return { synced: false, skipped: true };
@@ -136,13 +183,26 @@ export async function pushAttemptActivity({
     // the Activity entity's SalesOpportunityId + SalesOpportunityLine are what pin the
     // call onto the opportunity's current stage (the "Activities" arrow on the Stages
     // tab). We send them on the POST and read back the created activity.
+    // Spell out the disposition: the outcome AND the sub-outcome the rep chose (e.g.
+    // "Engaged: Yes, schedule physical meeting"). The full line goes into the activity's
+    // CONTENT (Notes) + Details; Subject stays short (B1 caps it).
+    const outcomeLabel = OUTCOME_LABEL[outcome] || outcome;
+    const disposition = subOutcomeLabel({ outcome, readyNow, notInterestedReason, callbackAt, attemptNumber });
+    const headline = disposition ? `${outcomeLabel}: ${disposition}` : outcomeLabel;
+    const routeLine = route ? `Routed to: ${route}` : null;
+
     const payload = {
       CardCode: cardCode,
       Activity: ACTIVITY_ENUM,
       ...(ACTIVITY_TYPE !== undefined ? { ActivityType: ACTIVITY_TYPE } : {}),
-      Subject: `Call #${attemptNumber} - ${OUTCOME_LABEL[outcome] || outcome}`.slice(0, 50),
-      Details: `Call #${attemptNumber} - ${OUTCOME_LABEL[outcome] || outcome}`.slice(0, 50),
-      Notes: [notes, `Logged by ${attemptedBy || 'unknown'} via Ashva CRM`]
+      Subject: `Call #${attemptNumber} - ${outcomeLabel}`.slice(0, 50),
+      Details: headline.slice(0, 50),
+      Notes: [
+        `Call #${attemptNumber} outcome: ${headline}`,
+        routeLine,
+        notes,
+        `Logged by ${attemptedBy || 'unknown'} via Ashva CRM`,
+      ]
         .filter(Boolean)
         .join('\n'),
       ActivityDate: date,

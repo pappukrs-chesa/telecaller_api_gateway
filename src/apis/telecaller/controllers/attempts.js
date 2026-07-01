@@ -262,6 +262,14 @@ export const logAttempt = async (req, res) => {
         outcome,
         notes,
         attemptedBy,
+        // Sub-outcome the rep picked — spelled out in the SAP activity content. These come
+        // straight off the request (the FE always sends them), so the disposition detail
+        // reaches SAP even while ROUTE_OUTCOMES is still gated off. `route` is the resolved
+        // route once routing is armed.
+        readyNow: !!ready_now,
+        notInterestedReason: not_interested_reason || null,
+        callbackAt: callback_at || null,
+        route: routeResult?.route ?? null,
       });
     } catch (e) {
       console.warn('[sap-activity] skip (lookup failed):', e.message);
