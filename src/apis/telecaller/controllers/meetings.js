@@ -11,7 +11,7 @@ import { pushStageToSap } from '../../../utils/sapStageSync.js';
 import { sendMeetingEmail } from '../../../utils/meetingEmail.js';
 import { sendMeetingWhatsApp } from '../../../utils/meetingWhatsapp.js';
 import { getBpFromSap } from '../../../utils/sapBpCache.js';
-import { createZoomMeeting } from '../../../utils/zoomClient.js';
+import { createZoomMeeting, updateZoomMeeting } from '../../../utils/zoomClient.js';
 import { sapRequest } from '../../../utils/SapLogin.js';
 import { TELECALLER_SAP_DB } from '../../../config/apiConfigSetup.js';
 import { performHandover } from '../../../utils/salesHandover.js';
@@ -27,6 +27,53 @@ const promiseQuery = (pool, sql, params = []) =>
   });
 
 const truthy = (v) => v === true || v === 'true' || v === 1 || v === '1';
+
+// Load the lead's contact (MySQL-first, SAP fallback) + telecaller email, then send the
+// meeting EMAIL + WHATSAPP for an EXISTING zoom meeting row. Shared by resend + reschedule
+// so the invite stays identical to the original booking. Both sends are non-blocking; the
+// WhatsApp result is returned so the caller can report it.
+async function notifyZoomMeeting(db, { meeting, username }) {
+  const oppId = meeting.opportunity_doc_entry;
+  const [leadRow] = await promiseQuery(
+    db,
+    `SELECT le.customer_card_code, le.customer_name, le.equipment_interest, le.budget_range, le.stage,
+            le.email AS lead_email, le.phone AS lead_phone, le.whatsapp_number AS lead_whatsapp,
+            l.email AS telecaller_email
+       FROM lead_extensions le
+       LEFT JOIN login l ON l.username = ?
+      WHERE le.opportunity_doc_entry = ? LIMIT 1`,
+    [username || '', oppId],
+  ).catch(() => [null]);
+  if (!leadRow) return { emailed: false, meetingWhatsApp: null };
+
+  const bp = await getBpFromSap(leadRow.customer_card_code).catch(() => null);
+
+  sendMeetingEmail({
+    meetingType: 'zoom',
+    meetingAt: meeting.meeting_at,
+    customerName: leadRow.customer_name || bp?.cardName,
+    customerEmail: leadRow.lead_email || bp?.email,
+    telecallerName: username,
+    telecallerEmail: leadRow.telecaller_email,
+    equipment: leadRow.equipment_interest,
+    budgetRange: leadRow.budget_range,
+    notes: meeting.notes || null,
+    stage: leadRow.stage || null,
+    zoomJoinUrl: meeting.zoom_join_url,
+  }).catch(() => {});
+
+  const meetingWhatsApp = await sendMeetingWhatsApp({
+    db,
+    oppId,
+    phone: leadRow.lead_whatsapp || leadRow.lead_phone || bp?.phone,
+    customerName: leadRow.customer_name || bp?.cardName,
+    meetingAt: meeting.meeting_at,
+    joinUrl: meeting.zoom_join_url,
+    meetingType: 'zoom',
+  }).catch((e) => ({ ok: false, error: e.message }));
+
+  return { emailed: true, meetingWhatsApp };
+}
 
 export const scheduleZoomMeeting = async (req, res) => {
   const oppId = Number(req.params.id);
@@ -582,6 +629,106 @@ export const sendDesignerFeeLink = async (req, res) => {
     });
   } catch (err) {
     console.error('sendDesignerFeeLink error:', err.message);
+    res.status(500).json({ success: false, message: err.message });
+  }
+};
+
+// POST /api/telecaller/meetings/:meetingId/resend — re-send the meeting invite (email +
+// WhatsApp) for an EXISTING zoom meeting, using the persisted time + the same join link.
+// Nothing about the meeting changes; useful when the doctor missed/lost the first invite.
+export const resendMeetingNotifications = async (req, res) => {
+  const meetingId = Number(req.params.meetingId);
+  if (!Number.isInteger(meetingId)) {
+    return res.status(400).json({ success: false, message: 'Invalid meeting id' });
+  }
+  try {
+    const [meeting] = await promiseQuery(
+      req.db.telecaller,
+      `SELECT id, opportunity_doc_entry, meeting_at, notes, zoom_join_url
+         FROM meeting_records WHERE id = ? AND meeting_type = 'zoom'`,
+      [meetingId],
+    );
+    if (!meeting) return res.status(404).json({ success: false, message: 'Zoom meeting not found' });
+
+    const notify = await notifyZoomMeeting(req.db.telecaller, { meeting, username: req.user?.username });
+    res.json({
+      success: true,
+      message: 'Meeting invite resent (email + WhatsApp)',
+      data: { meetingId, joinUrl: meeting.zoom_join_url, meetingWhatsApp: notify.meetingWhatsApp },
+    });
+  } catch (err) {
+    console.error('resendMeetingNotifications error:', err.message);
+    res.status(500).json({ success: false, message: err.message });
+  }
+};
+
+// PATCH /api/telecaller/meetings/:meetingId/reschedule — move an existing zoom meeting to a
+// new time. The Zoom meeting itself is PATCHed (which KEEPS the same join link), the record
+// is updated, and the invite is re-sent (email + WhatsApp) with the new time. Zoom API and
+// the sends are non-blocking — a provider hiccup never blocks the reschedule.
+export const rescheduleZoomMeeting = async (req, res) => {
+  const meetingId = Number(req.params.meetingId);
+  if (!Number.isInteger(meetingId)) {
+    return res.status(400).json({ success: false, message: 'Invalid meeting id' });
+  }
+  const { meeting_at, duration_minutes, notes } = req.body || {};
+  if (!meeting_at) {
+    return res.status(422).json({ success: false, message: 'meeting_at is required' });
+  }
+  if (Number.isNaN(new Date(meeting_at).getTime())) {
+    return res.status(422).json({ success: false, message: 'meeting_at is not a valid date/time' });
+  }
+  try {
+    const [meeting] = await promiseQuery(
+      req.db.telecaller,
+      `SELECT id, opportunity_doc_entry, meeting_at, notes, zoom_meeting_id, zoom_join_url, duration_minutes
+         FROM meeting_records WHERE id = ? AND meeting_type = 'zoom'`,
+      [meetingId],
+    );
+    if (!meeting) return res.status(404).json({ success: false, message: 'Zoom meeting not found' });
+
+    // Move the Zoom meeting (keeps the same join link). Non-blocking.
+    let zoomUpdated = false;
+    if (meeting.zoom_meeting_id) {
+      try {
+        await updateZoomMeeting(meeting.zoom_meeting_id, {
+          startTime: meeting_at,
+          durationMinutes: duration_minutes || meeting.duration_minutes || undefined,
+          topic: `Chesa Dental — Zoom Consultation (Lead #${meeting.opportunity_doc_entry})`,
+        });
+        zoomUpdated = true;
+      } catch (zErr) {
+        console.warn('[zoom] reschedule update failed (non-blocking):', zErr.response?.data?.message || zErr.message);
+      }
+    }
+
+    const sets = ['meeting_at = ?'];
+    const params = [new Date(meeting_at)];
+    if (duration_minutes !== undefined) { sets.push('duration_minutes = ?'); params.push(Number(duration_minutes) || null); }
+    if (notes !== undefined) { sets.push('notes = ?'); params.push(notes || null); }
+    await promiseQuery(
+      req.db.telecaller,
+      `UPDATE meeting_records SET ${sets.join(', ')} WHERE id = ?`,
+      [...params, meetingId],
+    );
+
+    // Re-notify with the NEW time + the SAME join link.
+    const fresh = { ...meeting, meeting_at, notes: notes !== undefined ? notes : meeting.notes };
+    const notify = await notifyZoomMeeting(req.db.telecaller, { meeting: fresh, username: req.user?.username });
+
+    res.json({
+      success: true,
+      message: 'Zoom meeting rescheduled — invite re-sent (email + WhatsApp)',
+      data: {
+        meetingId,
+        meetingAt: meeting_at,
+        zoomUpdated,
+        joinUrl: meeting.zoom_join_url,
+        meetingWhatsApp: notify.meetingWhatsApp,
+      },
+    });
+  } catch (err) {
+    console.error('rescheduleZoomMeeting error:', err.message);
     res.status(500).json({ success: false, message: err.message });
   }
 };

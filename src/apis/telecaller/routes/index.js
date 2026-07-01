@@ -17,6 +17,7 @@ import {
   scheduleZoomMeeting, schedulePhysicalMeeting,
   uploadMeetingSummary, getMeetingSlaStatus, confirmDecisionTimeline,
   updateZoomOutcome, sendDesignerFeeLink,
+  resendMeetingNotifications, rescheduleZoomMeeting,
 } from '../controllers/meetings.js';
 import { sendRecoveryWhatsapp, recoverNumber } from '../controllers/recovery.js';
 import { enterDrip, exitDrip } from '../controllers/drip.js';
@@ -120,6 +121,10 @@ router.put('/meetings/:meetingId/confirm-timeline', confirmDecisionTimeline);
 // (stubbed) ₹5,000 designer-fee payment link.
 router.put('/meetings/:meetingId/zoom-outcome', updateZoomOutcome);
 router.post('/meetings/:meetingId/design-fee-link', sendDesignerFeeLink);
+// Resend the invite (email + WhatsApp) / reschedule an existing Zoom meeting (keeps the
+// same join link, re-sends the invite with the new time).
+router.post('/meetings/:meetingId/resend', resendMeetingNotifications);
+router.patch('/meetings/:meetingId/reschedule', rescheduleZoomMeeting);
 
 // Quotations (Phase 4) — sales track creates + manages quotes
 router.post('/quotations', requireRole('sale_staff', 'coordinator', 'sale_head', 'manager', 'admin'), createQuotation);
