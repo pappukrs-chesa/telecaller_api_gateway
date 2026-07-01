@@ -29,9 +29,18 @@ const APP_SECRET = process.env.WHATSAPP_APP_SECRET;
 // Fail-OPEN (warn only) while the secret is unset, so the webhook keeps working
 // before the secret is deployed — the check "arms" itself the moment the env var
 // lands on the server.
+// Warn only ONCE per process that the webhook is unauthenticated. Meta calls this endpoint
+// for every inbound message AND every outbound delivery status (sent/delivered/read), so a
+// single recovery/quotation/meeting send produces a burst of webhook hits — logging on each
+// one floods the logs and reads like a recurring error. The posture is unchanged (still
+// fail-open until WHATSAPP_APP_SECRET is set); this only quiets the repetition.
+let warnedNoAppSecret = false;
 export const verifyWhatsappSignature = (req, res, next) => {
   if (!APP_SECRET) {
-    console.warn('[whatsapp-webhook] WHATSAPP_APP_SECRET not set — signature check DISABLED (webhook is UNAUTHENTICATED)');
+    if (!warnedNoAppSecret) {
+      warnedNoAppSecret = true;
+      console.warn('[whatsapp-webhook] WHATSAPP_APP_SECRET not set — signature check DISABLED (webhook is UNAUTHENTICATED). Expected pre-go-live; set WHATSAPP_APP_SECRET to arm HMAC verification. (logged once per restart)');
+    }
     return next();
   }
   const signature = req.get('x-hub-signature-256') || '';
