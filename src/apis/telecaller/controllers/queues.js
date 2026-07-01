@@ -116,6 +116,7 @@ export const getPipelineQueue = async (req, res) => {
            WHERE la.opportunity_doc_entry = le.opportunity_doc_entry
              AND la.superseded_at IS NULL
          ) AS last_attempt_time,
+${lastOutcomeFields('le.opportunity_doc_entry')},
 ${replyFields('le.opportunity_doc_entry')}
        FROM lead_extensions le
        WHERE le.assigned_to = ?
