@@ -51,7 +51,7 @@ export const getLeadDetail = async (req, res) => {
       promiseQuery(
         req.db.telecaller,
         `SELECT id, attempt_type, attempt_number, outcome, not_interested_reason, attempted_by, notes, attempted_at, edited_at
-         FROM lead_attempts WHERE opportunity_doc_entry = ?
+         FROM lead_attempts WHERE opportunity_doc_entry = ? AND superseded_at IS NULL
          ORDER BY attempted_at DESC LIMIT 50`,
         [oppId],
       ),

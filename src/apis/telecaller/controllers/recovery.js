@@ -5,7 +5,8 @@
 
 import { sendWhatsAppTemplate } from '../../../utils/whatsappClient.js';
 import { withTransaction } from '../../../utils/withTransaction.js';
-import { reseedFirstContact } from './firstContact.js';
+import { reseedFirstContact, scheduleCallNudge } from './firstContact.js';
+import { toIST } from '../../../utils/istClock.js';
 
 const FIRST_CONTACT_AUTOMATION = process.env.FIRST_CONTACT_AUTOMATION === 'true';
 
@@ -110,23 +111,61 @@ export const recoverNumber = async (req, res) => {
     return res.status(422).json({ success: false, message: 'A valid phone number is required' });
   }
   try {
-    const result = await promiseQuery(
-      req.db.telecaller,
-      `UPDATE lead_extensions
-          SET phone = ?, whatsapp_number = COALESCE(?, ?), phone_verified = TRUE,
-              wrong_number_at = NULL, dormant_since = NULL, archive_reason = NULL
-        WHERE opportunity_doc_entry = ?`,
-      [phone, whatsappNumber || null, phone, oppId],
-    );
-    if (!result.affectedRows) {
+    // Everything in ONE transaction so a recovered lead is never left half-fixed
+    // (corrected number but still call-locked, or unlocked but not back on the worklist).
+    const assignedTo = await withTransaction(req.db.telecaller, async (tx) => {
+      // 1) Correct the contact + clear the wrong-number park state. Un-archive a lead
+      //    that already hit the 7-day recovery timeout (stage='archived') so it's callable
+      //    again — otherwise logAttempt's parked-lead guard would reject the first call.
+      const upd = await tx.query(
+        `UPDATE lead_extensions
+            SET phone = ?, whatsapp_number = COALESCE(?, ?), phone_verified = TRUE,
+                wrong_number_at = NULL, dormant_since = NULL, archive_reason = NULL,
+                stage = IF(stage = 'archived', 'new', stage)
+          WHERE opportunity_doc_entry = ?`,
+        [phone, whatsappNumber || null, phone, oppId],
+      );
+      if (!upd.affectedRows) { const e = new Error('Lead not found'); e.code = 'LEAD_NOT_FOUND'; throw e; }
+
+      // 2) The wrong number was dialled, not this one — VOID those call attempts so the
+      //    Smart Call Log stops locking calling on the corrected number. The disposition
+      //    state machine reads only non-superseded rows, so this gives a clean slate;
+      //    the rows stay in the table (append-only history) for audit.
+      await tx.query(
+        `UPDATE lead_attempts SET superseded_at = NOW()
+          WHERE opportunity_doc_entry = ? AND attempt_type IN ('call','retry_call') AND superseded_at IS NULL`,
+        [oppId],
+      );
+
+      // 3) Put the lead straight back on the rep's Calls-Due worklist so they call the
+      //    corrected number NOW — ungated (independent of the first-contact automation
+      //    flag). A pending first_contact nudge scheduled now surfaces in Calls Due today.
+      const [row] = await tx.query(
+        `SELECT assigned_to FROM lead_extensions WHERE opportunity_doc_entry = ? LIMIT 1`,
+        [oppId],
+      );
+      const owner = row?.assigned_to || req.user?.username || null;
+      await scheduleCallNudge(tx, {
+        oppId, reason: 'first_contact', touchIndex: 0,
+        scheduledAt: toIST().format('YYYY-MM-DD HH:mm:ss'), slot: 'absolute', assignedTo: owner,
+      });
+
+      // 4) When the automated cadence is on, also restart the campaign so the later
+      //    touches (1..5) follow on the corrected number.
+      if (FIRST_CONTACT_AUTOMATION) await reseedFirstContact(tx, oppId);
+      return owner;
+    });
+
+    res.json({
+      success: true,
+      message: 'Number recovered — added to Calls Due. Call the corrected number now.',
+      data: { opportunityDocEntry: oppId, assignedTo },
+    });
+  } catch (err) {
+    if (err.code === 'LEAD_NOT_FOUND') {
       return res.status(404).json({ success: false, message: 'Lead not found' });
     }
-    if (FIRST_CONTACT_AUTOMATION) {
-      await withTransaction(req.db.telecaller, (tx) => reseedFirstContact(tx, oppId))
-        .catch((e) => console.warn('[recover-number] reseed skipped:', e.message));
-    }
-    res.json({ success: true, message: 'Number recovered — re-entering first contact', data: { opportunityDocEntry: oppId } });
-  } catch (err) {
+    console.error('recoverNumber error:', err.message);
     res.status(500).json({ success: false, message: err.message });
   }
 };

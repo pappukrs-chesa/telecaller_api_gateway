@@ -61,9 +61,11 @@ const awaitingReplyExpr = (oppCol) => `EXISTS (
 const lastOutcomeFields = (oppCol) => `
          (SELECT la.outcome FROM lead_attempts la
             WHERE la.opportunity_doc_entry = ${oppCol} AND la.attempt_type IN ('call','retry_call')
+              AND la.superseded_at IS NULL
             ORDER BY la.attempted_at DESC, la.id DESC LIMIT 1) AS last_outcome,
          (SELECT la.attempted_at FROM lead_attempts la
             WHERE la.opportunity_doc_entry = ${oppCol} AND la.attempt_type IN ('call','retry_call')
+              AND la.superseded_at IS NULL
             ORDER BY la.attempted_at DESC, la.id DESC LIMIT 1) AS last_outcome_at`;
 
 // Shared SAP BP enrichment for the "thin" segment queues (dormant / reactivation /
@@ -107,10 +109,12 @@ export const getPipelineQueue = async (req, res) => {
            WHERE la.opportunity_doc_entry = le.opportunity_doc_entry
              AND la.attempt_type IN ('call','retry_call')
              AND la.outcome = 'no_response'
+             AND la.superseded_at IS NULL
          ) AS failed_attempts,
          (
            SELECT MAX(la.attempted_at) FROM lead_attempts la
            WHERE la.opportunity_doc_entry = le.opportunity_doc_entry
+             AND la.superseded_at IS NULL
          ) AS last_attempt_time,
 ${replyFields('le.opportunity_doc_entry')}
        FROM lead_extensions le

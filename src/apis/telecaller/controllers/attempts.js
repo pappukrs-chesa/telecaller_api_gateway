@@ -117,6 +117,7 @@ export const logAttempt = async (req, res) => {
       req.db.telecaller,
       `SELECT outcome FROM lead_attempts
        WHERE opportunity_doc_entry = ? AND attempt_type IN ('call','retry_call')
+         AND superseded_at IS NULL
        ORDER BY attempt_number ASC, id ASC`,
       [oppId],
     );
@@ -335,6 +336,7 @@ export const editFirstAttempt = async (req, res) => {
       req.db.telecaller,
       `SELECT id, attempt_number, outcome FROM lead_attempts
        WHERE opportunity_doc_entry = ? AND attempt_type IN ('call','retry_call')
+         AND superseded_at IS NULL
        ORDER BY attempt_number ASC, id ASC`,
       [oppId],
     );
