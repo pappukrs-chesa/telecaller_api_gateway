@@ -147,6 +147,7 @@ export const scheduleZoomMeeting = async (req, res) => {
     // Notify the doctor (email + WhatsApp) with the meeting details — non-blocking.
     // Contact comes MySQL-first (persisted at intake) so it works even when the
     // live SAP BP lookup is slow/down; SAP is only a fallback.
+    let meetingWhatsApp = null;
     const [leadRow] = await promiseQuery(
       req.db.telecaller,
       `SELECT le.customer_card_code, le.customer_name, le.equipment_interest, le.budget_range, le.stage,
@@ -178,14 +179,17 @@ export const scheduleZoomMeeting = async (req, res) => {
         stage: nextStage,
         zoomJoinUrl: zoom?.joinUrl,
       }).catch(() => {});
-      // WhatsApp template to the doctor with the join link.
-      sendMeetingWhatsApp({
+      // WhatsApp template to the doctor with the Zoom join link — logged to the
+      // Replies thread. Awaited + guarded so a WhatsApp failure never fails the booking.
+      meetingWhatsApp = await sendMeetingWhatsApp({
+        db: req.db.telecaller,
+        oppId,
         phone: leadRow.lead_whatsapp || leadRow.lead_phone || bp?.phone,
         customerName: leadRow.customer_name || bp?.cardName,
         meetingAt: meeting_at,
         joinUrl: zoom?.joinUrl,
         meetingType: 'zoom',
-      }).catch(() => {});
+      }).catch((e) => ({ ok: false, error: e.message }));
     }
 
     res.status(201).json({
@@ -202,6 +206,7 @@ export const scheduleZoomMeeting = async (req, res) => {
         zoomJoinUrl: zoom?.joinUrl || null,
         zoomStartUrl: zoom?.startUrl || null, // host-only (do not show to customer)
         zoomPasscode: zoom?.passcode || null,
+        meetingWhatsApp,
       },
     });
   } catch (err) {
@@ -431,10 +436,12 @@ export const schedulePhysicalMeeting = async (req, res) => {
       [oppId],
     );
 
-    // Send meeting notification emails (non-blocking)
+    // Send meeting notification email + WhatsApp (both non-blocking)
+    let meetingWhatsApp = null;
     const [leadRow] = await promiseQuery(
       req.db.telecaller,
       `SELECT le.customer_card_code, le.customer_name, le.equipment_interest, le.budget_range,
+              le.phone AS lead_phone, le.whatsapp_number AS lead_whatsapp,
               l.email AS telecaller_email
        FROM lead_extensions le
        LEFT JOIN login l ON l.username = ?
@@ -460,6 +467,19 @@ export const schedulePhysicalMeeting = async (req, res) => {
         location,
         stage: 'physical_meeting_scheduled',
       }).catch(() => {});
+
+      // WhatsApp template to the doctor with the venue + date/time — logged to the
+      // Replies thread. Awaited + guarded so a WhatsApp failure never fails the booking.
+      meetingWhatsApp = await sendMeetingWhatsApp({
+        db: req.db.telecaller,
+        oppId,
+        phone: leadRow.lead_whatsapp || leadRow.lead_phone || bp?.phone,
+        customerName: bp?.cardName || leadRow.customer_name,
+        meetingAt,
+        meetingType: 'physical',
+        location,
+        address,
+      }).catch((e) => ({ ok: false, error: e.message }));
     }
 
     res.status(201).json({
@@ -472,6 +492,7 @@ export const schedulePhysicalMeeting = async (req, res) => {
         assignedSalesperson: salesUsername,
         sapSynced: handover.sapSynced,
         event: 'lead.handoff_to_sales',
+        meetingWhatsApp,
       },
     });
   } catch (err) {
