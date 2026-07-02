@@ -9,6 +9,7 @@
 
 import { pushStageToSap, pushCloseDateToSap } from '../../../utils/sapStageSync.js';
 import { withTransaction } from '../../../utils/withTransaction.js';
+import { writePredictedClose } from '../../../utils/predictedClose.js';
 import { DRIP_CONTENT } from './dripContent.js';
 import { clearQualification } from './qualification.js';
 
@@ -79,6 +80,34 @@ export const TIMELINE_TO_TRACK = {
   '6_plus_month':  '6_plus_month',
 };
 
+// Derive the auto predicted-close for a lead from its CURRENT state — used when a call is
+// logged so the predicted close is auto-SELECTED from the track rather than hand-typed.
+// Prefers the live drip projection (most precise, re-projected as the schedule slips); falls
+// back to the qualified-timeline bucket; returns null when there is nothing to project from
+// (e.g. an unqualified lead not yet in a drip). `run(sql, params) -> rows`.
+export const deriveAutoClose = async (run, oppId) => {
+  const drip = await run(
+    `SELECT track, current_message_index, started_at, next_message_at
+       FROM drip_sequence_state WHERE opportunity_doc_entry = ? AND status = 'active' LIMIT 1`,
+    [oppId],
+  );
+  if (drip && drip[0]) {
+    const d = drip[0];
+    const p = projectClosure(d.track, d.started_at, d.current_message_index, d.next_message_at);
+    if (p) return sapDate(p.projectedCompletionAt);
+  }
+  const ext = await run(
+    `SELECT timeline FROM lead_extensions WHERE opportunity_doc_entry = ? LIMIT 1`,
+    [oppId],
+  );
+  const track = ext && ext[0] ? TIMELINE_TO_TRACK[ext[0].timeline] : null;
+  if (track) {
+    const p = projectClosure(track, new Date(), 0, new Date());
+    if (p) return sapDate(p.projectedCompletionAt);
+  }
+  return null;
+};
+
 // Internal, transaction-aware drip entry used by BOTH the HTTP enterDrip handler
 // and the outcome dispatcher (routeOutcome). The HTTP qualificationGate does not
 // protect internal callers, so this re-asserts the track is valid before the
@@ -131,7 +160,14 @@ export const enterDripForLead = async (tx, oppId, track, originOutcome = null) =
   // gated by SAP_SYNC_CLOSE_DATE (no-op until enabled at go-live). Covers every
   // entry path (manual enterDrip + routeOutcome) since both call this helper.
   const projection = projectClosure(track, new Date(), 0, new Date());
-  if (projection) pushCloseDateToSap(oppId, sapDate(projection.projectedCompletionAt));
+  if (projection) {
+    const ymd = sapDate(projection.projectedCompletionAt);
+    // Auto-SET the predicted close from the track (source='auto_track'), precedence-guarded
+    // so it never clobbers a manual or customer-confirmed date. MySQL is the source of truth;
+    // the SAP push stays gated by SAP_SYNC_CLOSE_DATE (unchanged, off until go-live).
+    await writePredictedClose((sql, p) => tx.query(sql, p), oppId, ymd, 'auto_track');
+    pushCloseDateToSap(oppId, ymd);
+  }
   return { track, originOutcome, projection };
 };
 

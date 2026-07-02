@@ -15,6 +15,7 @@ import { scheduleCallNudge, SLOT_TIME, reseedFirstContact } from '../../apis/tel
 import { DRIP_CONTENT } from '../../apis/telecaller/controllers/dripContent.js';
 import { nextWorkingSlot } from '../../utils/istClock.js';
 import { withTransaction } from '../../utils/withTransaction.js';
+import { writePredictedClose } from '../../utils/predictedClose.js';
 
 const pool = databases.telecaller;
 
@@ -280,11 +281,17 @@ export default async function processDripMessages(job) {
          WHERE id = ?`,
         [nextIndex, nextDayOffset, row.id],
       );
-      // Issue 4 — re-project the closure date from the newly-scheduled next touch
-      // and push it to SAP CloseDate, so the predicted close updates at every stage.
+      // Issue 4 — re-project the closure date from the newly-scheduled next touch so the
+      // predicted close stays fresh as the schedule slips. Write it to MySQL (source
+      // 'auto_track', precedence-guarded so a manual/customer-confirmed date is never
+      // clobbered) AND push to SAP (gated by SAP_SYNC_CLOSE_DATE).
       const nextAt = new Date(Date.now() + nextDayOffset * 86_400_000);
       const projection = projectClosure(row.track, null, nextIndex, nextAt);
-      if (projection) pushCloseDateToSap(row.opportunity_doc_entry, projection.projectedCompletionAt.slice(0, 10));
+      if (projection) {
+        const ymd = projection.projectedCompletionAt.slice(0, 10);
+        const { wrote } = await writePredictedClose(promiseQuery, row.opportunity_doc_entry, ymd, 'auto_track');
+        if (wrote) pushCloseDateToSap(row.opportunity_doc_entry, ymd);
+      }
     }
   }
 

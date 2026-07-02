@@ -8,8 +8,10 @@ import { pushAttemptActivity } from '../../../utils/sapActivitySync.js';
 import { callLogState, validateChain } from '../../../utils/callLogState.js';
 import { withTransaction } from '../../../utils/withTransaction.js';
 import { routeOutcome, NOT_INTERESTED_REASONS } from './routeOutcome.js';
+import { deriveAutoClose } from './drip.js';
+import { writePredictedClose } from '../../../utils/predictedClose.js';
 import { markNudgeDone, scheduleCallNudge, reachFirstContact } from './firstContact.js';
-import { pushStageToSap, pushPredictedClosingDate } from '../../../utils/sapStageSync.js';
+import { pushStageToSap, pushPredictedClosingDate, pushCloseDateToSap } from '../../../utils/sapStageSync.js';
 
 // Outcome→route dispatcher is gated OFF by default. It requires new request
 // fields (ready_now, not_interested_reason, callback_at) the frontend doesn't
@@ -28,7 +30,7 @@ const VALID_ATTEMPT_TYPES = ['call', 'whatsapp_recovery', 'retry_call'];
 
 export const logAttempt = async (req, res) => {
   const oppId = Number(req.params.id);
-  const { outcome, notes, attempt_type, ready_now, not_interested_reason, callback_at, predicted_closing_date } = req.body || {};
+  const { outcome, notes, attempt_type, ready_now, not_interested_reason, callback_at, predicted_closing_date, predicted_close_source } = req.body || {};
 
   if (!Number.isInteger(oppId)) {
     return res.status(400).json({ success: false, message: 'Invalid lead id' });
@@ -87,7 +89,7 @@ export const logAttempt = async (req, res) => {
     // that's parked until its window is over / it's reactivated.
     const [leadState] = await promiseQuery(
       req.db.telecaller,
-      `SELECT stage, dormant_since, reactivate_by, archive_reason
+      `SELECT stage, dormant_since, reactivate_by, archive_reason, last_inbound_at
          FROM lead_extensions WHERE opportunity_doc_entry = ? LIMIT 1`,
       [oppId],
     );
@@ -276,19 +278,47 @@ export const logAttempt = async (req, res) => {
       sapActivity = { synced: false, error: e.message };
     }
 
-    // Predicted closing date — only when one was supplied (Amendment 2: not-interested
-    // outcomes may omit it). Persist the latest on the lead, then push it to SAP
-    // PredictedClosingDate directly. The MySQL write is the source of truth; the awaited
-    // SAP push reports whether Ashva accepted it (it never blocks/fails the logged
-    // attempt — flaky Ashva must not lose a call record).
+    // Predicted closing date — VALIDATED from the drip, not left to manual guesswork
+    // (predicted-close provenance). Decide the SOURCE of the date:
+    //   • drip_confirmed — an engaged call logged after the customer replied on WhatsApp:
+    //     the timing is confirmed by the conversation, so lock it (highest trust).
+    //   • manual        — the rep explicitly OVERRODE the auto value on this call log.
+    //   • auto_track    — the rep confirmed the projection (or didn't touch it): re-derive
+    //     the PRECISE date from the track server-side, so a rough client estimate can't
+    //     degrade the drip's projection.
+    // writePredictedClose is precedence-guarded (drip_confirmed > manual > auto_track), so a
+    // weaker source never clobbers a stronger one — e.g. the engine's per-touch auto_track
+    // re-projection can't overwrite a date the customer confirmed. not_interested carries no
+    // date (unchanged); already_purchased still gets an auto_track date via the 24-month drip.
     let predictedCloseSynced = null;
-    if (hasDate) {
-      await promiseQuery(
-        req.db.telecaller,
-        `UPDATE lead_extensions SET predicted_closing_date = ? WHERE opportunity_doc_entry = ?`,
-        [predicted_closing_date, oppId],
-      );
-      predictedCloseSynced = await pushPredictedClosingDate(oppId, predicted_closing_date);
+    let predictedCloseSource = null;
+    let finalPredictedDate = null;
+    if (!isNotInterested) {
+      const run = (sql, params) => promiseQuery(req.db.telecaller, sql, params);
+      const repliedDuringDrip = outcome === 'engaged' && leadState.last_inbound_at != null;
+      if (repliedDuringDrip) {
+        predictedCloseSource = 'drip_confirmed';
+        finalPredictedDate = predicted_closing_date || (await deriveAutoClose(run, oppId));
+      } else if (predicted_close_source === 'manual' && hasDate) {
+        predictedCloseSource = 'manual';
+        finalPredictedDate = predicted_closing_date;
+      } else {
+        predictedCloseSource = 'auto_track';
+        finalPredictedDate = (await deriveAutoClose(run, oppId)) || predicted_closing_date;
+      }
+      if (finalPredictedDate) {
+        const { wrote } = await writePredictedClose(run, oppId, finalPredictedDate, predictedCloseSource);
+        if (wrote) {
+          // auto_track → the gated drip push; manual/drip_confirmed → the ungated rep-entered
+          // push (preserves the pre-existing per-source SAP push semantics).
+          predictedCloseSynced = predictedCloseSource === 'auto_track'
+            ? await pushCloseDateToSap(oppId, finalPredictedDate)
+            : await pushPredictedClosingDate(oppId, finalPredictedDate);
+        } else {
+          // A stronger source already holds the date — report what actually stands.
+          predictedCloseSource = null;
+        }
+      }
     }
 
     const triggerRecovery = type === 'call' && outcome === 'no_response' && nextNumber >= 4;
@@ -300,7 +330,8 @@ export const logAttempt = async (req, res) => {
         attemptNumber: isCallType ? nextNumber : null,
         triggerRecovery,
         route: routeResult?.route ?? null,
-        predictedClosingDate: predicted_closing_date,
+        predictedClosingDate: finalPredictedDate ?? predicted_closing_date ?? null,
+        predictedCloseSource,
         predictedCloseSynced,
         // Live SAP Conversation-Activity push result (null for non-call rows).
         sapActivity,
