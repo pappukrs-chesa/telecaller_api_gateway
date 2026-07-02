@@ -11,11 +11,16 @@ import { TRACK_CADENCE_DAYS, projectClosure } from '../../apis/telecaller/contro
 import { pushCloseDateToSap } from '../../utils/sapStageSync.js';
 import { sendWhatsAppTemplate } from '../../utils/whatsappClient.js';
 import { databases } from '../../middleware/mysqlMiddleware.js';
-import { scheduleCallNudge, SLOT_TIME } from '../../apis/telecaller/controllers/firstContact.js';
+import { scheduleCallNudge, SLOT_TIME, reseedFirstContact } from '../../apis/telecaller/controllers/firstContact.js';
 import { DRIP_CONTENT } from '../../apis/telecaller/controllers/dripContent.js';
 import { nextWorkingSlot } from '../../utils/istClock.js';
+import { withTransaction } from '../../utils/withTransaction.js';
 
 const pool = databases.telecaller;
+
+// Gate the term re-seed the same way the retouch scanner does (P5.4). When off, a
+// completed 24-month track still re-opens the lead (stage='new') for a manual re-touch.
+const FIRST_CONTACT_AUTOMATION = process.env.FIRST_CONTACT_AUTOMATION === 'true';
 
 // P9.8 — per-tick scan ceiling. Default 50 (×every-5-min = 14,400/day). Raise via
 // DRIP_SCAN_LIMIT to drain a large backfilled base faster at go-live. Coerced to a
@@ -37,6 +42,35 @@ const TRACK_TEMPLATES = {
   '1_month': 'chesa_drip_1month',
   '3_month': 'chesa_drip_3month',
   '6_plus_month': 'chesa_drip_6month',
+  '24_month': 'chesa_drip_24month',
+};
+
+// What happens to the LEAD when a drip track finishes.
+//   • 24_month (already-purchased long cycle) → the replacement window has arrived, so
+//     re-open the lead and re-seed FIRST CONTACT (flowchart: already-purchased →
+//     24-month re-touch → FIRST CONTACT), mirroring retouch.processor.js. The re-seed
+//     itself is gated by FIRST_CONTACT_AUTOMATION; the re-open (stage='new') always runs.
+//   • every other track → nothing engaged over the nurture window, so park it dormant.
+const onTrackComplete = async (oppId, track) => {
+  if (track === '24_month') {
+    await promiseQuery(
+      `UPDATE lead_extensions
+          SET dormant_since = NULL, archive_reason = NULL, reactivate_by = NULL,
+              reactivation_flag = FALSE, stage = 'new'
+        WHERE opportunity_doc_entry = ?`,
+      [oppId],
+    );
+    if (FIRST_CONTACT_AUTOMATION) {
+      await withTransaction(pool, (tx) => reseedFirstContact(tx, oppId))
+        .catch((e) => console.warn(`[drip-engine] 24-month reseed skipped for lead ${oppId}:`, e.message));
+    }
+    return;
+  }
+  await promiseQuery(
+    `UPDATE lead_extensions SET dormant_since = NOW(), archive_reason = 'Drip track completed without engagement'
+       WHERE opportunity_doc_entry = ? AND dormant_since IS NULL`,
+    [oppId],
+  );
 };
 
 // D0.3 — after this many consecutive failed sends (missing/invalid number, Meta
@@ -97,11 +131,7 @@ export default async function processDripMessages(job) {
          WHERE id = ? AND status = 'active'`,
         [row.id],
       );
-      await promiseQuery(
-        `UPDATE lead_extensions SET dormant_since = NOW(), archive_reason = 'Drip track completed without engagement'
-         WHERE opportunity_doc_entry = ? AND dormant_since IS NULL`,
-        [row.opportunity_doc_entry],
-      );
+      await onTrackComplete(row.opportunity_doc_entry, row.track);
       completed++;
       continue;
     }
@@ -227,11 +257,7 @@ export default async function processDripMessages(job) {
          WHERE id = ?`,
         [nextIndex, row.id],
       );
-      await promiseQuery(
-        `UPDATE lead_extensions SET dormant_since = NOW(), archive_reason = 'Drip track completed without engagement'
-         WHERE opportunity_doc_entry = ? AND dormant_since IS NULL`,
-        [row.opportunity_doc_entry],
-      );
+      await onTrackComplete(row.opportunity_doc_entry, row.track);
       completed++;
     } else {
       // Schedule the next touch at its cadence gap from the one just sent.

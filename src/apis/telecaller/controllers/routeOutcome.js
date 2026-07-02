@@ -25,7 +25,6 @@ import {
 export const NOT_INTERESTED_REASONS = ['genuine_no', 'timing_budget', 'already_purchased'];
 const CALLBACK_MAX_TRIES = 2;       // Amendment Gap 2: 1-2 no-answer tries, then drip
 const NO_RESPONSE_EXHAUSTED_AT = 4; // 4th no_response with no contact → archive
-const RE_TOUCH_MONTHS = 24;         // already-purchased re-touch horizon
 
 const mysqlDate = (m) => m.format('YYYY-MM-DD HH:mm:ss');
 const defaultCallbackAt = () => mysqlDate(nextWorkingSlot(undefined, SLOTS.eveningCall));
@@ -66,20 +65,6 @@ const setRoute = (tx, oppId, route) =>
   tx.query(
     `UPDATE lead_extensions SET first_call_route = ? WHERE opportunity_doc_entry = ?`,
     [route, oppId],
-  );
-
-// Already-purchased → park with a +N-month re-touch date. The scanner that
-// re-seeds FIRST CONTACT at term is P5.4. Does NOT set stage='archived' so the
-// reactivation/six-month queue can still surface it.
-const scheduleReTouch = (tx, oppId, months, reason) =>
-  tx.query(
-    `UPDATE lead_extensions
-        SET reactivation_flag = TRUE,
-            reactivate_by = DATE_ADD(CURDATE(), INTERVAL ? MONTH),
-            dormant_since = COALESCE(dormant_since, NOW()),
-            archive_reason = ?
-      WHERE opportunity_doc_entry = ?`,
-    [months, reason, oppId],
   );
 
 const clearCallback = async (tx, oppId) => {
@@ -239,9 +224,20 @@ export const routeOutcome = async (tx, ctx) => {
         await setRoute(tx, oppId, 'nurture');
         return { route: 'six_month_funnel', reason: notInterestedReason };
       }
-      await setRoute(tx, oppId, 'not_interested');
-      await scheduleReTouch(tx, oppId, RE_TOUCH_MONTHS, 'Already purchased — 24-month re-touch');
-      return { route: 're_touch', months: RE_TOUCH_MONTHS, reason: notInterestedReason };
+      // Already purchased → 24-month LONG-CYCLE nurture drip. This used to PARK the lead
+      // dormant for 24 months with nothing running (scheduleReTouch), so a mid-cycle reply
+      // had no sequence to run. Now it enters the real '24_month' drip (light retention
+      // touches across two years); the drip engine re-seeds FIRST CONTACT when the track
+      // completes at term (flowchart: already-purchased → 24-month re-touch → FIRST
+      // CONTACT). enterDripForLead sets first_call_route='drip_info', so stamp the visible
+      // stage + 'nurture' route AFTER, exactly like the timing_budget branch above.
+      await enterDripForLead(tx, oppId, '24_month', 'already_purchased');
+      await tx.query(
+        `UPDATE lead_extensions SET stage = 'six_month_funnel' WHERE opportunity_doc_entry = ?`,
+        [oppId],
+      );
+      await setRoute(tx, oppId, 'nurture');
+      return { route: 'drip', track: '24_month', reason: notInterestedReason };
     }
 
     case 'call_back_requested': {

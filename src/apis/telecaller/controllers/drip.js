@@ -25,6 +25,9 @@ export const TRACK_CADENCE_DAYS = {
   '1_month':       [0, 1, 2, 3, 6, 9, 12, 15, 17],
   '3_month':       [0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80, 85, 90],
   '6_plus_month':  [0, 14, 28, 42, 56, 70, 84, 98, 112, 126, 140, 154, 168],
+  // 24-month "already purchased" long cycle — light retention over ~2 years for an
+  // existing owner, tightening again into the replacement window. 16 touches / 715 days.
+  '24_month':      [0, 10, 28, 60, 105, 160, 220, 285, 320, 390, 470, 545, 600, 645, 685, 715],
 };
 
 // Predicted-closure projection for a drip lead (Issue 4 — "show the projected

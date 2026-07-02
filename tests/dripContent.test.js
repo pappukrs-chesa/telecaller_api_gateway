@@ -11,11 +11,18 @@ test('DRIP_CONTENT is index-aligned to each cadence', () => {
   }
 });
 
-test('channel mix: 1m=4 calls, 3m=4 calls, 6m=2 calls (matches FINDINGS §3)', () => {
+test('channel mix: 1m=4 calls, 3m=4 calls, 6m=2 calls, 24m=4 calls', () => {
   const calls = (t) => DRIP_CONTENT[t].filter((x) => x.channel === 'call').length;
   assert.equal(calls('1_month'), 4);
   assert.equal(calls('3_month'), 4);
   assert.equal(calls('6_plus_month'), 2);
+  assert.equal(calls('24_month'), 4); // satisfaction, mid-cycle, replacement warm-up, re-open
+});
+
+test('24-month track ends on a call anchor (the replacement re-open → First Contact)', () => {
+  const last = DRIP_CONTENT['24_month'].at(-1);
+  assert.equal(last.channel, 'call');
+  assert.match(last.label, /re-open/i);
 });
 
 test('whatsapp touches carry a template; call touches carry a slot', () => {

@@ -40,21 +40,27 @@ test('not_interested genuine_no → archived', async () => {
   assert.equal(await leadCol('stage'), 'archived');
 });
 
-test('not_interested timing_budget → requalification flag (not archived)', async () => {
+test('not_interested timing_budget → 6-month nurture funnel + requalify flag (not archived)', async () => {
   await seedLead(ID, { timeline: '1_month' });
   const r = await run({ outcome: 'not_interested', notInterestedReason: 'timing_budget' });
-  assert.equal(r.route, 'requalification');
+  // Amendment 2 (Theme 4): route renamed 'six_month_funnel' (test was stale).
+  assert.equal(r.route, 'six_month_funnel');
   assert.equal(await leadCol('reactivation_flag'), 1);
   assert.notEqual(await leadCol('stage'), 'archived');
 });
 
-test('not_interested already_purchased → 24-month re-touch parked', async () => {
+test('not_interested already_purchased → 24-month long-cycle drip (active, not parked)', async () => {
   await seedLead(ID, { timeline: '1_month' });
   const r = await run({ outcome: 'not_interested', notInterestedReason: 'already_purchased' });
-  assert.equal(r.route, 're_touch');
-  assert.equal(r.months, 24);
-  assert.notEqual(await leadCol('reactivate_by'), null);
-  assert.match(await leadCol('archive_reason'), /24-month re-touch/);
+  assert.equal(r.route, 'drip');
+  assert.equal(r.track, '24_month');
+  const d = await dripRows();
+  assert.equal(d[0].track, '24_month');
+  assert.equal(d[0].status, 'active');
+  assert.equal(d[0].origin_outcome, 'already_purchased');
+  assert.equal(await leadCol('stage'), 'six_month_funnel');
+  // Actively nurtured, so NOT parked dormant/reactivate_by (enterDripForLead clears them).
+  assert.equal(await leadCol('reactivate_by'), null);
 });
 
 test('not_interested without a reason → throws, txn rolls back (stage untouched)', async () => {

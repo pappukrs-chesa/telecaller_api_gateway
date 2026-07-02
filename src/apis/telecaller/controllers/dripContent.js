@@ -14,6 +14,7 @@
 const T1 = 'chesa_drip_1month';
 const T3 = 'chesa_drip_3month';
 const T6 = 'chesa_drip_6month';
+const T24 = 'chesa_drip_24month';
 const wa = (template, label) => ({ channel: 'whatsapp', template, label });
 const call = (slot, label) => ({ channel: 'call', slot, label });
 
@@ -64,6 +65,32 @@ export const DRIP_CONTENT = {
     wa(T6, 'Nurture — financing'),
     wa(T6, 'Nurture — reminder'),
     wa(T6, 'Breakup — closing your enquiry'),
+  ],
+  // 24-month "already purchased" long cycle. An EXISTING owner, so the arc is
+  // retention → advocacy → re-acquisition, not sales-funnel pressure: light onboarding
+  // in the first weeks, service/relationship value through the middle, then commercial
+  // upgrade messaging tightening into the replacement window. 4 call anchors sit at the
+  // human inflection points (satisfaction, mid-cycle, warm-up, re-open); the final call
+  // hands the lead back to First Contact. Index-aligned to TRACK_CADENCE_DAYS['24_month'].
+  // Per-touch template slugs for granular Meta approval (chesa_drip_24m_tNN) are in the
+  // template-plan PDF; the engine sends the single T24 template until those are approved.
+  '24_month': [
+    wa(T24, 'Thank-you & welcome'),                        // day 0
+    wa(T24, 'Onboarding & setup tips'),                    // day 10
+    wa(T24, 'Daily-use & maintenance guide'),             // day 28
+    call('morning', 'Satisfaction check-in call'),         // day 60
+    wa(T24, 'AMC & warranty reassurance'),                // day 105
+    wa(T24, 'Consumables & accessories reorder'),          // day 160
+    wa(T24, 'Referral & testimonial ask'),                 // day 220
+    wa(T24, 'Clinical education / CDE invite'),            // day 285
+    call('evening', 'Mid-cycle relationship call'),        // day 320
+    wa(T24, '1-year loyalty + new-model awareness'),       // day 390
+    wa(T24, 'Expansion / second operatory'),               // day 470
+    wa(T24, 'Upgrade ROI story'),                          // day 545
+    call('morning', 'Replacement-window warm-up call'),    // day 600
+    wa(T24, 'Trade-in & financing offer'),                 // day 645
+    wa(T24, 'Seasonal / year-end upgrade offer'),          // day 685
+    call('morning', '24-month replacement re-open call'),  // day 715
   ],
 };
 

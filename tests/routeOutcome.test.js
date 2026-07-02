@@ -65,19 +65,22 @@ test('not_interested genuine_no → archived', async () => {
   assert.ok(did(tx, "stage = 'archived'"));
 });
 
-test('not_interested timing_budget → requalification', async () => {
+test('not_interested timing_budget → 6-month nurture funnel + requalify flag', async () => {
   const tx = makeTx(lead());
   const r = await routeOutcome(tx, { oppId: 1, outcome: 'not_interested', notInterestedReason: 'timing_budget' });
-  assert.equal(r.route, 'requalification');
+  // Amendment 2 (Theme 4): timing/budget lands in the 6-month nurture funnel AND is
+  // flagged for re-qualification (route renamed 'six_month_funnel'; test was stale).
+  assert.equal(r.route, 'six_month_funnel');
   assert.ok(did(tx, 'reactivation_flag = TRUE'));
 });
 
-test('not_interested already_purchased → 24-month re-touch', async () => {
+test('not_interested already_purchased → 24-month long-cycle drip', async () => {
   const tx = makeTx(lead());
   const r = await routeOutcome(tx, { oppId: 1, outcome: 'not_interested', notInterestedReason: 'already_purchased' });
-  assert.equal(r.route, 're_touch');
-  assert.equal(r.months, 24);
-  assert.ok(did(tx, 'reactivate_by'));
+  assert.equal(r.route, 'drip');
+  assert.equal(r.track, '24_month');
+  assert.ok(did(tx, 'INSERT INTO drip_sequence_state'));   // enters the real drip, not a passive park
+  assert.ok(did(tx, "stage = 'six_month_funnel'"));
 });
 
 test('not_interested missing reason → throws REASON_REQUIRED', async () => {
