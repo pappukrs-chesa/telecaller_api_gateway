@@ -45,32 +45,56 @@ const TRACK_TEMPLATES = {
   '24_month': 'chesa_drip_24month',
 };
 
-// What happens to the LEAD when a drip track finishes.
+// The LEAD-side effect of a finished drip track, run INSIDE the completion transaction.
 //   • 24_month (already-purchased long cycle) → the replacement window has arrived, so
-//     re-open the lead and re-seed FIRST CONTACT (flowchart: already-purchased →
-//     24-month re-touch → FIRST CONTACT), mirroring retouch.processor.js. The re-seed
-//     itself is gated by FIRST_CONTACT_AUTOMATION; the re-open (stage='new') always runs.
+//     re-open the lead (flowchart: already-purchased → 24-month re-touch → FIRST CONTACT),
+//     mirroring retouch.processor.js. First Contact is re-seeded AFTER commit (best-effort,
+//     gated by FIRST_CONTACT_AUTOMATION); the re-open (stage='new') always runs.
 //   • every other track → nothing engaged over the nurture window, so park it dormant.
-const onTrackComplete = async (oppId, track) => {
+const applyCompletionEffect = async (tx, oppId, track) => {
   if (track === '24_month') {
-    await promiseQuery(
+    await tx.query(
       `UPDATE lead_extensions
           SET dormant_since = NULL, archive_reason = NULL, reactivate_by = NULL,
               reactivation_flag = FALSE, stage = 'new'
         WHERE opportunity_doc_entry = ?`,
       [oppId],
     );
-    if (FIRST_CONTACT_AUTOMATION) {
-      await withTransaction(pool, (tx) => reseedFirstContact(tx, oppId))
-        .catch((e) => console.warn(`[drip-engine] 24-month reseed skipped for lead ${oppId}:`, e.message));
-    }
     return;
   }
-  await promiseQuery(
+  await tx.query(
     `UPDATE lead_extensions SET dormant_since = NOW(), archive_reason = 'Drip track completed without engagement'
        WHERE opportunity_doc_entry = ? AND dormant_since IS NULL`,
     [oppId],
   );
+};
+
+// Finish a drip track ATOMICALLY. The status-flip and the lead-side effect run in ONE
+// transaction, so a partial failure can't leave the drip row terminal while the lead is
+// never re-opened/parked. The status-flip is guarded with `AND status='active'`: if a
+// concurrent actor already terminated the row — e.g. the webhook flips it to
+// 'exited_replied' on an inbound reply mid-tick — affectedRows is 0, so we DON'T clobber
+// that terminal state and DON'T apply the effect (no spurious re-open/re-seed of a lead
+// that actually just engaged). Returns true only if THIS call completed the track.
+const completeTrack = async (rowId, oppId, track, finalIndex) => {
+  const completed = await withTransaction(pool, async (tx) => {
+    const done = await tx.query(
+      `UPDATE drip_sequence_state
+          SET current_message_index = ?, status = 'exited_completed', exited_at = NOW(),
+              exit_reason = 'Track completed', last_message_sent_at = NOW(), send_attempts = 0
+        WHERE id = ? AND status = 'active'`,
+      [finalIndex, rowId],
+    );
+    if (!done.affectedRows) return false; // concurrently terminated (replied/opted-out) — leave it
+    await applyCompletionEffect(tx, oppId, track);
+    return true;
+  });
+  // Best-effort First Contact re-seed AFTER commit — its failure must never undo the re-open.
+  if (completed && track === '24_month' && FIRST_CONTACT_AUTOMATION) {
+    await withTransaction(pool, (tx) => reseedFirstContact(tx, oppId))
+      .catch((e) => console.warn(`[drip-engine] 24-month reseed skipped for lead ${oppId}:`, e.message));
+  }
+  return completed;
 };
 
 // D0.3 — after this many consecutive failed sends (missing/invalid number, Meta
@@ -125,14 +149,7 @@ export default async function processDripMessages(job) {
     if (sendIndex >= cadence.length) {
       // Defensive: index already past the last touch — close the track out
       // without sending (rare; guards against a corrupt/legacy index value).
-      await promiseQuery(
-        `UPDATE drip_sequence_state
-           SET status = 'exited_completed', exited_at = NOW(), exit_reason = 'Track completed', send_attempts = 0
-         WHERE id = ? AND status = 'active'`,
-        [row.id],
-      );
-      await onTrackComplete(row.opportunity_doc_entry, row.track);
-      completed++;
+      if (await completeTrack(row.id, row.opportunity_doc_entry, row.track, sendIndex)) completed++;
       continue;
     }
 
@@ -250,15 +267,7 @@ export default async function processDripMessages(job) {
     // (or complete the track once the final touch has gone out).
     const nextIndex = sendIndex + 1;
     if (nextIndex >= cadence.length) {
-      await promiseQuery(
-        `UPDATE drip_sequence_state
-           SET current_message_index = ?, status = 'exited_completed', exited_at = NOW(),
-               exit_reason = 'Track completed', last_message_sent_at = NOW(), send_attempts = 0
-         WHERE id = ?`,
-        [nextIndex, row.id],
-      );
-      await onTrackComplete(row.opportunity_doc_entry, row.track);
-      completed++;
+      if (await completeTrack(row.id, row.opportunity_doc_entry, row.track, nextIndex)) completed++;
     } else {
       // Schedule the next touch at its cadence gap from the one just sent.
       const nextDayOffset = cadence[nextIndex] - cadence[sendIndex];
