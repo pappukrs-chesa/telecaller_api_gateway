@@ -1,12 +1,3 @@
-// Phase 6 — telecaller → sales handover.
-//
-//   POST /api/telecaller/leads/:id/handover   { salesUsername }
-//   GET  /api/telecaller/sales/pipeline
-//
-// The missing Track-1 → Track-2 link: when a qualified lead is handed to sales,
-// assign its SAP SalesOpportunity to a real salesperson by SalesPersonCode (the
-// key the live sales dashboard, D:\sales-final, reads from), record the handover
-// locally, and notify the salesperson.
 import { performHandover } from '../../../utils/salesHandover.js';
 
 const promiseQuery = (pool, sql, params = []) =>
@@ -14,10 +5,6 @@ const promiseQuery = (pool, sql, params = []) =>
     pool.query(sql, params, (err, rows) => (err ? reject(err) : resolve(rows)));
   });
 
-// POST /leads/:id/handover  { salesUsername }
-// Amendment 2 — thin wrapper around the shared performHandover (same core the
-// physical-meeting booking uses): assigns the opportunity to a named sales employee,
-// writes SAP ownership through (awaited), flips stage to 'sales_handover'.
 export const handoverToSales = async (req, res) => {
   const oppId = Number(req.params.id);
   if (!Number.isInteger(oppId)) {
@@ -49,9 +36,6 @@ export const handoverToSales = async (req, res) => {
   }
 };
 
-// GET /sales/users — active sales-role logins, for the handover picker. The
-// handover endpoint takes a `salesUsername`, so the UI needs the list of valid
-// targets (with their SAP SalesPersonCode so we can flag any that can't route).
 export const listSalesUsers = async (req, res) => {
   try {
     const rows = await promiseQuery(
@@ -67,8 +51,6 @@ export const listSalesUsers = async (req, res) => {
   }
 };
 
-// GET /sales/pipeline — leads handed to sales. sale_staff sees its own; a
-// coordinator / sale_head / manager / admin sees the whole handed-over pipeline.
 export const getSalesPipeline = async (req, res) => {
   try {
     const role = req.user?.role;

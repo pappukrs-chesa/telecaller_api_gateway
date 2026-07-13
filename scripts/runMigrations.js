@@ -1,8 +1,3 @@
-// Simple sequential migration runner. Reads .sql files from /migrations in
-// filename order and executes each one against the telecaller schema.
-//
-//   npm run migrate
-
 import dotenv from 'dotenv';
 dotenv.config();
 

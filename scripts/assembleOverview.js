@@ -1,6 +1,3 @@
-// Reads the gather-workflow output, wraps {sop,build,work} with title metadata,
-// and writes the JSON the overview renderer consumes.
-//   node scripts/assembleOverview.js <workflow-output.json> <out.json>
 import fs from 'fs';
 
 const [, , inPath, outPath] = process.argv;

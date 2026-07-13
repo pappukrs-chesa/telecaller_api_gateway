@@ -1,7 +1,3 @@
-// Pure unit tests for the Smart Call Log state machine (no DB).
-// Source: src/utils/callLogState.js
-//   callLogState(priorOutcomes) -> { locked, lockReason, allowed }
-//   validateChain(outcomesInOrder) -> { ok:true } | { ok:false, conflictAttempt, conflictOutcome }
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
@@ -10,7 +6,6 @@ import {
   CALL_OUTCOMES,
 } from '../src/utils/callLogState.js';
 
-// The 6 canonical outcomes the source exports, in order.
 const ALL_SIX = [
   'no_response',
   'wrong_number',
@@ -20,14 +15,12 @@ const ALL_SIX = [
   'replied',
 ];
 
-// --- callLogState ----------------------------------------------------------
-
 test('empty prior outcomes → not locked, all 6 outcomes allowed', () => {
   const s = callLogState([]);
   assert.equal(s.locked, false);
   assert.equal(s.lockReason, null);
   assert.deepEqual(s.allowed, ALL_SIX);
-  // exported constant order matches what we assert against
+
   assert.deepEqual(CALL_OUTCOMES, ALL_SIX);
 });
 
@@ -43,9 +36,9 @@ for (const reached of ['engaged', 'replied', 'call_back_requested', 'not_interes
     const s = callLogState([reached]);
     assert.equal(s.locked, false);
     assert.equal(s.lockReason, null);
-    // wrong_number is no longer selectable once provably reached
+
     assert.ok(!s.allowed.includes('wrong_number'), 'wrong_number must be excluded');
-    // exactly the 5 non-wrong-number outcomes, in source order
+
     assert.deepEqual(s.allowed, ALL_SIX.filter((o) => o !== 'wrong_number'));
     assert.equal(s.allowed.length, 5);
   });
@@ -61,7 +54,7 @@ test("after 'wrong_number' → locked:true, allowed:[], lockReason set", () => {
 });
 
 test('wrong_number takes precedence even if a reached outcome is also present', () => {
-  // hasWrongNumber is checked before reached → still locked
+
   const s = callLogState(['engaged', 'wrong_number']);
   assert.equal(s.locked, true);
   assert.deepEqual(s.allowed, []);
@@ -74,8 +67,6 @@ test("no_response (never reached, no wrong number) → still all 6 allowed", () 
   assert.equal(s.lockReason, null);
   assert.deepEqual(s.allowed, ALL_SIX);
 });
-
-// --- validateChain ---------------------------------------------------------
 
 test("['no_response','engaged'] → ok:true", () => {
   assert.deepEqual(validateChain(['no_response', 'engaged']), { ok: true });
@@ -96,7 +87,7 @@ test("['engaged','wrong_number'] → not ok (reached, so wrong_number not allowe
 });
 
 test('a legal multi-step chain → { ok:true }', () => {
-  // never reached, no wrong number until the reached step; each transition allowed
+
   assert.deepEqual(
     validateChain(['no_response', 'no_response', 'call_back_requested', 'engaged', 'replied']),
     { ok: true },
@@ -112,6 +103,6 @@ test('empty chain and single-element chain → ok:true (no transitions to check)
 test('chain that dials after a wrong_number anywhere → not ok at that point', () => {
   const r = validateChain(['no_response', 'wrong_number', 'no_response']);
   assert.equal(r.ok, false);
-  assert.equal(r.conflictAttempt, 3); // index 2 -> attempt 3
+  assert.equal(r.conflictAttempt, 3);
   assert.equal(r.conflictOutcome, 'no_response');
 });

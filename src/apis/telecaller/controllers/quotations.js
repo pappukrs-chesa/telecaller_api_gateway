@@ -1,13 +1,3 @@
-// CRUD for quotations — Phase 4 (SOP §5: Quotation Builder).
-//
-// Endpoints:
-//   POST   /quotations              — create quotation + line items
-//   GET    /quotations/:id          — get quotation with line items
-//   PUT    /quotations/:id          — create new version (previous immutable)
-//   GET    /leads/:id/quotations    — list latest quotations for a lead
-//   POST   /quotations/:id/sync-sap — push to SAP Service Layer
-//   GET    /quotations/:id/versions — version history
-
 import redis, { isRedisReady } from '../../../config/redis.js';
 import { sapRequest } from '../../../utils/SapLogin.js';
 import { TELECALLER_SAP_DB } from '../../../config/apiConfigSetup.js';
@@ -19,17 +9,12 @@ const promiseQuery = (pool, sql, params = []) =>
     pool.query(sql, params, (err, rows) => (err ? reject(err) : resolve(rows)));
   });
 
-// ── Quote Number Generator ────────────────────────────────────────────
-// Format: DE-YYYY-MM-XXXX (sequential via Redis INCR, MySQL fallback).
 const generateQuoteNumber = async (db) => {
   const now = new Date();
   const yyyy = now.getFullYear();
   const mm = String(now.getMonth() + 1).padStart(2, '0');
   const prefix = `DE-${yyyy}-${mm}`;
 
-  // Highest sequence already persisted for this month (suffix after the last
-  // '-'). Used to self-heal a Redis counter that lags the DB (e.g. a fresh or
-  // flushed Redis on a server whose DB already has quotes for the month).
   const maxRow = await promiseQuery(
     db,
     `SELECT MAX(CAST(SUBSTRING_INDEX(quote_number, '-', -1) AS UNSIGNED)) AS maxseq
@@ -42,10 +27,9 @@ const generateQuoteNumber = async (db) => {
   if (isRedisReady() && redis) {
     const key = `quote_counter:${yyyy}:${mm}`;
     seq = await redis.incr(key);
-    // Auto-expire after 60 days so stale counters don't linger
+
     if (seq === 1) await redis.expire(key, 60 * 24 * 60 * 60);
-    // Self-heal: never emit a sequence at/under the DB max (which would collide
-    // on the unique quote_number index) — fast-forward Redis past it.
+
     if (seq <= dbMax) {
       seq = dbMax + 1;
       await redis.set(key, seq, 'EX', 60 * 24 * 60 * 60);
@@ -57,7 +41,6 @@ const generateQuoteNumber = async (db) => {
   return `${prefix}-${String(seq).padStart(4, '0')}`;
 };
 
-// ── Totals Calculator ─────────────────────────────────────────────────
 const processLineItems = (lineItems) => {
   let subtotal = 0;
   let taxTotal = 0;
@@ -99,7 +82,6 @@ const insertLineItems = async (db, quotationId, items) => {
   );
 };
 
-// ── POST /quotations ──────────────────────────────────────────────────
 export const createQuotation = async (req, res) => {
   const {
     opportunityDocEntry, customerCardCode, customerName,
@@ -115,7 +97,7 @@ export const createQuotation = async (req, res) => {
   }
 
   try {
-    // If customerCardCode not provided, look it up from lead_extensions
+
     let cardCode = customerCardCode;
     let custName = customerName;
     if (!cardCode) {
@@ -158,7 +140,6 @@ export const createQuotation = async (req, res) => {
 
     await insertLineItems(req.db.telecaller, quotationId, items);
 
-    // Link quotation to the meeting that triggered it (clears quote SLA)
     if (meetingId) {
       await promiseQuery(
         req.db.telecaller,
@@ -178,7 +159,6 @@ export const createQuotation = async (req, res) => {
   }
 };
 
-// ── GET /quotations/:id ───────────────────────────────────────────────
 export const getQuotation = async (req, res) => {
   const qId = Number(req.params.id);
   if (!Number.isInteger(qId)) {
@@ -207,8 +187,6 @@ export const getQuotation = async (req, res) => {
   }
 };
 
-// ── PUT /quotations/:id ──────────────────────────────────────────────
-// Creates a new version. Previous version becomes immutable (is_latest=FALSE).
 export const updateQuotation = async (req, res) => {
   const qId = Number(req.params.id);
   if (!Number.isInteger(qId)) {
@@ -236,10 +214,8 @@ export const updateQuotation = async (req, res) => {
     const discountAmount = Math.round(subtotal * (discount / 100) * 100) / 100;
     const grandTotal = Math.round((subtotal - discountAmount + taxTotal) * 100) / 100;
 
-    // Mark old version as not latest
     await promiseQuery(req.db.telecaller, 'UPDATE quotations SET is_latest = FALSE WHERE id = ?', [qId]);
 
-    // Insert new version
     const insertResult = await promiseQuery(
       req.db.telecaller,
       `INSERT INTO quotations
@@ -262,7 +238,6 @@ export const updateQuotation = async (req, res) => {
 
     await insertLineItems(req.db.telecaller, newId, items);
 
-    // Update meeting reference to point to new version
     await promiseQuery(
       req.db.telecaller,
       'UPDATE meeting_records SET quotation_id = ? WHERE quotation_id = ?',
@@ -280,7 +255,6 @@ export const updateQuotation = async (req, res) => {
   }
 };
 
-// ── GET /leads/:id/quotations ─────────────────────────────────────────
 export const getLeadQuotations = async (req, res) => {
   const oppId = Number(req.params.id);
   if (!Number.isInteger(oppId)) {
@@ -301,7 +275,6 @@ export const getLeadQuotations = async (req, res) => {
   }
 };
 
-// ── GET /quotations/:id/versions ──────────────────────────────────────
 export const getQuotationVersions = async (req, res) => {
   const qId = Number(req.params.id);
   if (!Number.isInteger(qId)) {
@@ -309,7 +282,7 @@ export const getQuotationVersions = async (req, res) => {
   }
 
   try {
-    // First get the quote_number from this quotation
+
     const [ref] = await promiseQuery(req.db.telecaller, 'SELECT quote_number FROM quotations WHERE id = ?', [qId]);
     if (!ref) {
       return res.status(404).json({ success: false, message: 'Quotation not found' });
@@ -329,8 +302,6 @@ export const getQuotationVersions = async (req, res) => {
   }
 };
 
-// ── POST /quotations/:id/sync-sap ────────────────────────────────────
-// Push quotation to SAP Service Layer as a Quotation document.
 export const syncQuotationToSap = async (req, res) => {
   const qId = Number(req.params.id);
   if (!Number.isInteger(qId)) {

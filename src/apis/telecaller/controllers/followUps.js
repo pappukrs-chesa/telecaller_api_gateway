@@ -1,10 +1,3 @@
-// Follow-up task management — Phase 5 (SOP Section 8).
-//
-// Endpoints:
-//   GET  /leads/:id/follow-ups       — list follow-up tasks for a lead
-//   GET  /follow-ups/pending         — all pending/overdue for current user
-//   PUT  /follow-ups/:id/complete    — mark complete (requires objection_type + next_action_date)
-
 const promiseQuery = (pool, sql, params = []) =>
   new Promise((resolve, reject) => {
     pool.query(sql, params, (err, rows) => (err ? reject(err) : resolve(rows)));
@@ -12,7 +5,6 @@ const promiseQuery = (pool, sql, params = []) =>
 
 const VALID_OBJECTION_TYPES = ['price', 'timing', 'competitor', 'features', 'budget', 'other'];
 
-// ── GET /leads/:id/follow-ups ────────────────────────────────────────
 export const getLeadFollowUps = async (req, res) => {
   const oppId = Number(req.params.id);
   if (!Number.isInteger(oppId)) {
@@ -30,7 +22,6 @@ export const getLeadFollowUps = async (req, res) => {
       [oppId],
     );
 
-    // Mark overdue tasks
     const now = new Date();
     for (const t of tasks) {
       if (t.status === 'pending' && new Date(t.due_at) < now) {
@@ -44,7 +35,6 @@ export const getLeadFollowUps = async (req, res) => {
   }
 };
 
-// ── GET /follow-ups/pending ──────────────────────────────────────────
 export const getPendingFollowUps = async (req, res) => {
   const username = req.user?.username;
   if (!username) {
@@ -77,7 +67,6 @@ export const getPendingFollowUps = async (req, res) => {
   }
 };
 
-// ── PUT /follow-ups/:id/complete ─────────────────────────────────────
 export const completeFollowUp = async (req, res) => {
   const taskId = Number(req.params.id);
   if (!Number.isInteger(taskId)) {

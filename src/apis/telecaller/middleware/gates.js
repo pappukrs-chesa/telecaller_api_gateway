@@ -1,14 +1,3 @@
-// Gate middlewares from Track1 spec §8 Day 5 / Day 3.
-//
-//   phoneVerifiedGate — blocks ALL stage transitions unless phone_verified=true
-//   qualificationGate — blocks stage moves unless all 6 qualification fields populated
-//   designGate        — validates Zoom meeting form fields
-//   crmLockedGate     — blocks ALL CRM actions when quote SLA is breached
-//
-// All gates assume req.db and req.params.id are populated upstream.
-
-// ── Phone Verification Gate (SOP §1) ────────────────────────────────────
-// "Leads cannot move stages without phone verification."
 export const phoneVerifiedGate = (req, res, next) => {
   const oppId = Number(req.params.id);
   if (!Number.isInteger(oppId)) {
@@ -32,14 +21,6 @@ export const phoneVerifiedGate = (req, res, next) => {
   );
 };
 
-// ── Qualification Gate (SOP §2 + §3) ───────────────────────────────────
-// All required fields must be present for ANY stage move, not just physical
-// meeting. `timeline` is required too (P1.4): the drip track is derived from it,
-// so a lead with timeline=NULL would resolve to an undefined track and 422 at
-// drip entry — block it at the gate instead.
-// Amendment 2 (Theme 3): the gate now enforces the FULL union qualification bar —
-// previously it missed purchase_type_class and the route. `first_call_route` is checked
-// specially because its default 'pending' is truthy but means "no route decided yet".
 const REQUIRED_QUAL_FIELDS = [
   'decision_maker',
   'dentist_type',
@@ -66,7 +47,7 @@ export const qualificationGate = (req, res, next) => {
       return res.status(404).json({ success: false, message: 'Lead not found' });
     }
     const missing = REQUIRED_QUAL_FIELDS.filter((f) => !rows[0][f]);
-    // Route is "decided" only when it's set AND not the default 'pending'.
+
     if (!rows[0].first_call_route || rows[0].first_call_route === 'pending') missing.push('route');
     if (missing.length) {
       return res.status(400).json({
@@ -80,8 +61,6 @@ export const qualificationGate = (req, res, next) => {
   });
 };
 
-// ── CRM Locked Gate (SOP §4B) ──────────────────────────────────────────
-// When quotation SLA is breached, ALL CRM actions are blocked.
 export const crmLockedGate = (req, res, next) => {
   const oppId = Number(req.params.id);
   if (!Number.isInteger(oppId)) {
@@ -105,8 +84,6 @@ export const crmLockedGate = (req, res, next) => {
   );
 };
 
-// FormData sends booleans as strings — "true"/"false". Use this helper
-// instead of plain truthiness so "false" isn't treated as truthy.
 const truthy = (v) => v === true || v === 'true' || v === 1 || v === '1';
 
 export const designGate = (req, res, next) => {
@@ -120,8 +97,7 @@ export const designGate = (req, res, next) => {
       .status(422)
       .json({ success: false, message: 'design_fee_discussed is required' });
   }
-  // Paid and declined are mutually exclusive — both true at once is invalid.
-  // "Neither" (discussed but pending) is allowed — stage stays zoom_meeting_done.
+
   if (truthy(design_fee_paid) && truthy(design_fee_declined)) {
     return res.status(422).json({
       success: false,

@@ -1,8 +1,3 @@
-// Data-driven PDF renderer for the "SOP & Build Status" overview document.
-//   node scripts/generateOverview.js <input.json> <output.pdf>
-//
-// Defensive layout: every block measures text at the SAME width it renders,
-// no continued-text, and page breaks are guarded so no blank pages appear.
 import fs from 'fs';
 import PDFDocument from 'pdfkit';
 
@@ -18,7 +13,7 @@ const C = {
 };
 const statusColor = (s) => ({ BUILT: C.green, PARTIAL: C.amber, BROKEN: C.red, NOT_STARTED: C.faint }[s] || C.faint);
 const statusLabel = (s) => ({ BUILT: 'BUILT', PARTIAL: 'PARTIAL', BROKEN: 'NEEDS FIX', NOT_STARTED: 'NOT STARTED' }[s] || s);
-const LG = 2; // single consistent line-gap used for measuring AND drawing
+const LG = 2;
 
 const doc = new PDFDocument({ size: 'A4', margin: 50, bufferPages: true, autoFirstPage: true, compress: !process.env.NO_COMPRESS });
 doc.pipe(fs.createWriteStream(outPath));
@@ -26,21 +21,20 @@ const PW = doc.page.width, PH = doc.page.height, M = 50, CW = PW - M * 2;
 const BOTTOM = PH - 50;
 let y = M;
 
-// measure height of a string at a given width
 function mh(s, w, o = {}) {
   doc.font(o.font || 'Helvetica').fontSize(o.size || 10);
   return doc.heightOfString(s || '', { width: w, lineGap: o.lineGap == null ? LG : o.lineGap });
 }
-// draw a string at (x, y) and return the height consumed
+
 function draw(s, x, w, o = {}) {
   doc.font(o.font || 'Helvetica').fontSize(o.size || 10).fillColor(o.color || C.ink);
   const h = mh(s, w, o);
   doc.text(s || '', x, y, { width: w, align: o.align || 'left', lineGap: o.lineGap == null ? LG : o.lineGap, height: h + 2 });
   return h;
 }
-// ensure h vertical px are available; otherwise start a new page
+
 function need(h) { if (y + h > BOTTOM) { doc.addPage(); y = M; } }
-// start a section on a fresh page only when the current page already has real content
+
 function sectionBreak() { if (y > M + 4) { doc.addPage(); y = M; } }
 function para(s, o = {}) { const h = mh(s, CW, o); need(h + 4); draw(s, M, CW, o); y += h + (o.gap ?? 8); }
 
@@ -66,7 +60,7 @@ function h2(t, sub) {
   doc.moveTo(M, y).lineTo(M + CW, y).lineWidth(2).strokeColor(C.brandMid).stroke();
   y += 12;
 }
-// bold label + body on the same first line, body wraps under its own column
+
 function labelBody(label, body, x, w, labelColor) {
   doc.font('Helvetica-Bold').fontSize(8.5);
   const lw = doc.widthOfString(label) + 4;
@@ -77,7 +71,6 @@ function labelBody(label, body, x, w, labelColor) {
   return h;
 }
 
-// ── COVER ────────────────────────────────────────────────────────────
 doc.rect(0, 0, PW, 150).fill(C.navy);
 doc.rect(0, 150, PW, 5).fill(C.brand);
 doc.fillColor(C.white).font('Helvetica-Bold').fontSize(23).text(R.title, M, 42, { width: CW, lineGap: 1 });
@@ -85,7 +78,6 @@ doc.fillColor('#cbd5e1').font('Helvetica').fontSize(11.5).text(R.subtitle || '',
 doc.fillColor(C.brandMid).font('Helvetica').fontSize(9).text(R.generatedAt || '', M, 120, { width: CW, lineGap: 1 });
 y = 176;
 
-// ── 1 · WHAT THE SOP IS ──────────────────────────────────────────────
 const sop = R.sop || {};
 h2('1.  What the SOP Is', 'The standard operating procedure this app digitises');
 if (sop.purpose) para(sop.purpose, { size: 10.5, color: C.ink, gap: 8 });
@@ -122,12 +114,10 @@ if (sop.stages?.length) {
 }
 if (sop.sourceNote) { y += 2; para('Source: ' + sop.sourceNote, { size: 7.5, color: C.faint, gap: 6 }); }
 
-// ── 2 · HOW MUCH HAS BEEN BUILT ──────────────────────────────────────
 const build = R.build || {};
 sectionBreak();
 h2('2.  How Much Has Been Built', 'Status of each SOP stage in the live app — grounded in today’s end-to-end test');
 
-// overall stat banner
 const narrH = build.overallNarrative ? mh(build.overallNarrative, CW - 166, { size: 9 }) : 0;
 const bannerH = Math.max(58, narrH + 18);
 need(bannerH + 8);
@@ -143,7 +133,7 @@ y += bannerH + 12;
   const gapsTxt = (s.gaps || []).join('  ·  ');
   const innerW = CW - 28;
   const titleH = mh(s.sopArea, innerW, { size: 10.5, font: 'Helvetica-Bold' });
-  // labelBody measures body at innerW - labelWidth; approximate with full innerW (over-estimate, safe)
+
   const builtH = builtTxt ? mh(builtTxt, innerW - 30, { size: 8.5 }) + 3 : 0;
   const gapsH = gapsTxt ? mh(gapsTxt, innerW - 30, { size: 8.5 }) + 3 : 0;
   const cardH = 10 + titleH + 16 + builtH + gapsH + 8;
@@ -163,7 +153,6 @@ y += bannerH + 12;
 });
 if (build.trackNote) { y += 2; para('Track 2 & merge:  ' + build.trackNote, { size: 9, color: C.sub }); }
 
-// ── 3 · WHAT WE'RE WORKING ON NOW ────────────────────────────────────
 const work = R.work || {};
 sectionBreak();
 h2('3.  What We’re Working On Now', 'Current focus and the road ahead');
@@ -171,7 +160,7 @@ if (work.summary) para(work.summary, { size: 10, color: C.ink, gap: 10 });
 
 function workBlock(title, items, color, bg) {
   if (!items || !items.length) return;
-  const innerW = CW - 30;            // bullet text column width (matches render)
+  const innerW = CW - 30;
   const itemHs = items.map((it) => mh(it, innerW, { size: 9.5 }));
   const itemsH = itemHs.reduce((a, h) => a + h + 5, 0);
   const blockH = itemsH + 28;
@@ -192,9 +181,6 @@ workBlock('In progress now', work.inProgress, C.brand, C.brandLt);
 workBlock('Next up', work.nextUp, C.amber, C.amberBg);
 workBlock('Not started yet (larger remaining scope)', work.notStarted, C.faint, C.slateBg);
 
-// ── footers ──────────────────────────────────────────────────────────
-// The footer sits in the bottom margin band; zero the page's bottom margin
-// first so pdfkit does NOT treat it as overflow and auto-append a blank page.
 const range = doc.bufferedPageRange();
 for (let i = range.start; i < range.start + range.count; i++) {
   doc.switchToPage(i);

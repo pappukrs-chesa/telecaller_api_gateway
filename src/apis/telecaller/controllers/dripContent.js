@@ -1,16 +1,3 @@
-// Per-touch drip content + channel plan (P3.1, Decision #4).
-//
-// Index-aligned to TRACK_CADENCE_DAYS in drip.js. Each touch is either a 'call'
-// (the worker materialises a drip_anchor call_nudge on the rep's worklist) or a
-// 'whatsapp' (the worker sends `template`). This is the seed source for the
-// drip_message_content table; the worker reads the table and falls back to this
-// constant, so content stays editable at runtime without losing the channel plan.
-//
-// Channel mix per the FINDINGS §3 design: 1-month = call-led (4 calls), 3-month =
-// balanced (4 call anchors), 6-month = drip-led (2 call anchors). Template names
-// reuse the per-track Meta template for now; per-touch templates can be approved
-// later (P9.0) and edited into the table.
-
 const T1 = 'chesa_drip_1month';
 const T3 = 'chesa_drip_3month';
 const T6 = 'chesa_drip_6month';
@@ -66,36 +53,27 @@ export const DRIP_CONTENT = {
     wa(T6, 'Nurture — reminder'),
     wa(T6, 'Breakup — closing your enquiry'),
   ],
-  // 24-month "already purchased" long cycle. An EXISTING owner, so the arc is
-  // retention → advocacy → re-acquisition, not sales-funnel pressure: light onboarding
-  // in the first weeks, service/relationship value through the middle, then commercial
-  // upgrade messaging tightening into the replacement window. 4 call anchors sit at the
-  // human inflection points (satisfaction, mid-cycle, warm-up, re-open); the final call
-  // hands the lead back to First Contact. Index-aligned to TRACK_CADENCE_DAYS['24_month'].
-  // Per-touch template slugs for granular Meta approval (chesa_drip_24m_tNN) are in the
-  // template-plan PDF; the engine sends the single T24 template until those are approved.
+
   '24_month': [
-    wa(T24, 'Thank-you & welcome'),                        // day 0
-    wa(T24, 'Onboarding & setup tips'),                    // day 10
-    wa(T24, 'Daily-use & maintenance guide'),             // day 28
-    call('morning', 'Satisfaction check-in call'),         // day 60
-    wa(T24, 'AMC & warranty reassurance'),                // day 105
-    wa(T24, 'Consumables & accessories reorder'),          // day 160
-    wa(T24, 'Referral & testimonial ask'),                 // day 220
-    wa(T24, 'Clinical education / CDE invite'),            // day 285
-    call('evening', 'Mid-cycle relationship call'),        // day 320
-    wa(T24, '1-year loyalty + new-model awareness'),       // day 390
-    wa(T24, 'Expansion / second operatory'),               // day 470
-    wa(T24, 'Upgrade ROI story'),                          // day 545
-    call('morning', 'Replacement-window warm-up call'),    // day 600
-    wa(T24, 'Trade-in & financing offer'),                 // day 645
-    wa(T24, 'Seasonal / year-end upgrade offer'),          // day 685
-    call('morning', '24-month replacement re-open call'),  // day 715
+    wa(T24, 'Thank-you & welcome'),
+    wa(T24, 'Onboarding & setup tips'),
+    wa(T24, 'Daily-use & maintenance guide'),
+    call('morning', 'Satisfaction check-in call'),
+    wa(T24, 'AMC & warranty reassurance'),
+    wa(T24, 'Consumables & accessories reorder'),
+    wa(T24, 'Referral & testimonial ask'),
+    wa(T24, 'Clinical education / CDE invite'),
+    call('evening', 'Mid-cycle relationship call'),
+    wa(T24, '1-year loyalty + new-model awareness'),
+    wa(T24, 'Expansion / second operatory'),
+    wa(T24, 'Upgrade ROI story'),
+    call('morning', 'Replacement-window warm-up call'),
+    wa(T24, 'Trade-in & financing offer'),
+    wa(T24, 'Seasonal / year-end upgrade offer'),
+    call('morning', '24-month replacement re-open call'),
   ],
 };
 
-// Idempotently upsert the constant into drip_message_content. `query(sql, params)`
-// returns rows (a mysql2/promise wrapper or equivalent).
 export const seedDripContent = async (query) => {
   let n = 0;
   for (const [track, touches] of Object.entries(DRIP_CONTENT)) {

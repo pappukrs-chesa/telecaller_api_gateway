@@ -1,12 +1,3 @@
-// First-contact worker (P2.4). Repeatable (every 5 min). Advances each active
-// FIRST CONTACT campaign whose next touch is due: materialises the touch (call →
-// a call_nudge on the rep's worklist; whatsapp → a deferred creative) and
-// schedules the next, per the 6-touch / 12-day cadence in firstContact.js.
-//
-// It only SCHEDULES. The campaign ends elsewhere: reach-cancel (a contact, P2.5)
-// or the 4-call exhaustion check on disposition (P2.7). With no active campaigns
-// (first-contact seeding is flag-gated and off by default) this no-ops.
-
 import { databases } from '../../middleware/mysqlMiddleware.js';
 import { withTransaction } from '../../utils/withTransaction.js';
 import { materializeAndAdvance } from '../../apis/telecaller/controllers/firstContact.js';

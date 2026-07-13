@@ -1,8 +1,3 @@
-// P8.3 — integration: routeOutcome disposition leaves against the real DB. Each leaf
-// seeds a lead, runs the dispatcher inside a real transaction, and asserts BOTH the
-// returned route AND the MySQL side-effect (the unit test in tests/routeOutcome.test.js
-// asserts the routing logic with a tx stub; this proves the writes actually land). No
-// first_contact_state is seeded, so the FC-completion block is skipped (that is P8.7).
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { withTransaction } from '../../src/utils/withTransaction.js';
@@ -43,7 +38,7 @@ test('not_interested genuine_no → archived', async () => {
 test('not_interested timing_budget → 6-month nurture funnel + requalify flag (not archived)', async () => {
   await seedLead(ID, { timeline: '1_month' });
   const r = await run({ outcome: 'not_interested', notInterestedReason: 'timing_budget' });
-  // Amendment 2 (Theme 4): route renamed 'six_month_funnel' (test was stale).
+
   assert.equal(r.route, 'six_month_funnel');
   assert.equal(await leadCol('reactivation_flag'), 1);
   assert.notEqual(await leadCol('stage'), 'archived');
@@ -59,7 +54,7 @@ test('not_interested already_purchased → 24-month long-cycle drip (active, not
   assert.equal(d[0].status, 'active');
   assert.equal(d[0].origin_outcome, 'already_purchased');
   assert.equal(await leadCol('stage'), 'six_month_funnel');
-  // Actively nurtured, so NOT parked dormant/reactivate_by (enterDripForLead clears them).
+
   assert.equal(await leadCol('reactivate_by'), null);
 });
 

@@ -1,18 +1,7 @@
-// Drip Nurturing Sequences — Template Plan (PDF).
-//   node scripts/generateDripTemplatesReport.js
-// One page-flow document listing every drip track (1-month / 3-month / 6-month+ /
-// 24-month "already purchased"), each touch's day-from-entry, channel, message purpose,
-// and the suggested Meta template slug to author. This is the planning artefact the team
-// uses to write and submit WhatsApp templates for approval.
-//
-// Pure layout — no network/db. Imports the live DRIP_CONTENT constant so the plan can
-// never drift from the running engine; TRACK_CADENCE_DAYS is copied locally (it lives in
-// drip.js which pulls in SAP/db-touching modules we don't want in a pure script).
 import fs from 'fs';
 import PDFDocument from 'pdfkit';
 import { DRIP_CONTENT } from '../src/apis/telecaller/controllers/dripContent.js';
 
-// Mirror of TRACK_CADENCE_DAYS (drip.js) — days from entry, index-aligned to DRIP_CONTENT.
 const TRACK_CADENCE_DAYS = {
   '1_month':      [0, 1, 2, 3, 6, 9, 12, 15, 17],
   '3_month':      [0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80, 85, 90],
@@ -52,14 +41,12 @@ function chip(label, x, yy, fill, txtColor = C.white) {
   return w;
 }
 
-// ── cover ────────────────────────────────────────────────────────────
 doc.rect(0, 0, PW, 118).fill(C.navy);
 doc.fillColor(C.white).font('Helvetica-Bold').fontSize(21).text('Drip Nurturing Sequences', M, 30, { width: CW });
 doc.fillColor('#cbd5e1').font('Helvetica').fontSize(11).text('Message sequences + template plan for every drip track', M, 60, { width: CW });
 doc.fillColor('#94a3b8').fontSize(9).text('Chesa Dental — TeleCaller CRM  ·  plan the WhatsApp templates to author in Meta', M, 82, { width: CW });
 y = 138;
 
-// ── how the drips work ───────────────────────────────────────────────
 const intro = (title, body) => {
   const th = doc.font('Helvetica-Bold').fontSize(10.5).heightOfString(title, { width: CW });
   const bh = doc.font('Helvetica').fontSize(9.5).heightOfString(body, { width: CW });
@@ -80,7 +67,6 @@ intro('The 24-month track (new)',
   + 'upgrade/trade-in messaging tightening into the replacement window — ending on a call that re-opens First '
   + 'Contact for the next purchase. A reply at any point during the two years now has a real sequence to run.');
 
-// legend
 need(20);
 doc.fillColor(C.faint).font('Helvetica-Bold').fontSize(8).text('LEGEND', M, y); y += 11;
 let lx = M;
@@ -89,8 +75,6 @@ lx += chip('WHATSAPP', lx, y, C.wa) + 8;
 doc.fillColor(C.faint).font('Helvetica').fontSize(8.5).text('Suggested template slug shown for each WhatsApp touch — author these in Meta Business Manager.', lx + 4, y + 2, { width: PW - lx - M });
 y += 22;
 
-// ── per-track tables ─────────────────────────────────────────────────
-// columns: #  | Day | Channel | Message purpose | Template slug
 const col = { num: M, day: M + 24, chan: M + 60, msg: M + 132, tpl: M + 132 + 232 };
 const msgW = col.tpl - col.msg - 8;
 const tplW = M + CW - col.tpl;
@@ -110,7 +94,7 @@ const trackHeader = (t) => {
   doc.fillColor(C.faint).font('Helvetica').fontSize(8.5)
     .text(`${touches.length} touches · ${cadence[cadence.length - 1]} days (~${spanMonths} mo) · ${was} WhatsApp · ${calls} calls`, M + 10, y + 19);
   y += 36;
-  // column headers
+
   doc.fillColor(C.faint).font('Helvetica-Bold').fontSize(7.5);
   doc.text('#', col.num, y); doc.text('DAY', col.day, y); doc.text('CH', col.chan, y);
   doc.text('MESSAGE PURPOSE', col.msg, y); doc.text('TEMPLATE SLUG', col.tpl, y);
@@ -144,7 +128,6 @@ const renderTrack = (t) => {
 
 TRACKS.forEach(renderTrack);
 
-// ── templates-to-plan summary ────────────────────────────────────────
 need(30);
 doc.roundedRect(M, y, CW, 22, 4).fill(C.navy);
 doc.fillColor(C.white).font('Helvetica-Bold').fontSize(11).text('Templates to plan (WhatsApp)', M + 10, y + 5);
@@ -169,5 +152,5 @@ doc.fillColor(C.faint).font('Helvetica').fontSize(8).text(
   M + 4, y, { width: CW - 8, lineGap: 1 });
 
 doc.end();
-doc.on('end', () => {}); // pipe stream flush handled by pdfkit
+doc.on('end', () => {});
 console.log(`Wrote ${OUT}`);

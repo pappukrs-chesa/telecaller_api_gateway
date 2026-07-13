@@ -1,29 +1,11 @@
-// SAP reference data endpoints for the telecaller dashboard.
-//
-// These wrap SAP B1 setup tables so the frontend doesn't need a session,
-// doesn't have to know about Ashva's quirks, and gets a clean JSON list.
-//
-// Currently exposes:
-//   GET /api/telecaller/sap/employees  — active sales employees on Ashva.
-//
-// All lookups are cached in-process for 10 minutes. Restart the gateway (or
-// wait for the cache to expire) after the SAP admin activates / deactivates
-// an employee.
-
 import { sapRequest } from '../../../utils/SapLogin.js';
 import { TELECALLER_SAP_DB } from '../../../config/apiConfigSetup.js';
 
 const BASE_URL = process.env.BASE_URL;
 
 const EMPLOYEE_CACHE_TTL_MS = 10 * 60 * 1000;
-let employeeCache = null; // { fetchedAt, list, byId }
+let employeeCache = null;
 
-/**
- * Pulls all employees from SAP, filters to active ones with a
- * SalesPersonCode, and returns a compact list. `byId` lets the lead
- * controller resolve an EmployeeID → SalesPersonCode on lead create
- * without another SAP round-trip.
- */
 export const getActiveSalesEmployees = async () => {
   if (employeeCache && Date.now() - employeeCache.fetchedAt < EMPLOYEE_CACHE_TTL_MS) {
     return employeeCache;
@@ -31,8 +13,7 @@ export const getActiveSalesEmployees = async () => {
   const resp = await sapRequest({
     dbType: TELECALLER_SAP_DB,
     method: 'get',
-    // `Active eq 'tYES'` — SAP B1 uses 'tYES'/'tNO' enum strings for booleans.
-    // Filter both: not terminated AND has a SalesPersonCode (-1 means "no").
+
     url: `${BASE_URL}/EmployeesInfo?$filter=Active eq 'tYES' and SalesPersonCode ne -1&$select=EmployeeID,FirstName,LastName,SalesPersonCode,JobTitle,Department,OfficePhone`,
     headers: { Prefer: 'odata.maxpagesize=600' },
   });
@@ -64,9 +45,8 @@ export const listEmployees = async (req, res) => {
   }
 };
 
-// ── SAP Sources (for lead intake source dropdown) ──────────────────
 const SOURCES_CACHE_TTL_MS = 10 * 60 * 1000;
-let sourcesCache = null; // { fetchedAt, list }
+let sourcesCache = null;
 
 export const listSources = async (req, res) => {
   try {
@@ -99,15 +79,8 @@ export const listSources = async (req, res) => {
   }
 };
 
-// ── SAP States (for lead intake state dropdown) ────────────────────
-// Ashva's state master (OCST) uses non-standard codes (e.g. Karnataka = 'KT',
-// not 'KA') and omits some states entirely. Driving the dropdown off this list
-// — and resolving the code from it on create — means a telecaller can only ever
-// pick a state SAP will accept, so the -5002 "state not configured" reject for
-// BusinessPartner create can't happen. `byName` lets createLead turn the chosen
-// state name into its exact SAP code without another round-trip.
 const STATES_CACHE_TTL_MS = 10 * 60 * 1000;
-let statesCache = null; // { fetchedAt, list, byName }
+let statesCache = null;
 
 export const getIndiaStates = async () => {
   if (statesCache && Date.now() - statesCache.fetchedAt < STATES_CACHE_TTL_MS) {
@@ -144,9 +117,8 @@ export const listStates = async (req, res) => {
   }
 };
 
-// ── SAP Items (for quotation builder) ──────────────────────────────
 const ITEMS_CACHE_TTL_MS = 10 * 60 * 1000;
-let itemsCache = null; // { fetchedAt, list }
+let itemsCache = null;
 
 export const listItems = async (req, res) => {
   try {
@@ -155,8 +127,6 @@ export const listItems = async (req, res) => {
       return res.json({ success: true, data: filtered });
     }
 
-    // Fetch all sellable, valid items from SAP Ashva.
-    // ItemPrices[0].Price is the base price list (Price List 1).
     const resp = await sapRequest({
       dbType: TELECALLER_SAP_DB,
       method: 'get',
@@ -166,8 +136,7 @@ export const listItems = async (req, res) => {
 
     const rows = resp.data?.value || [];
     const list = rows.map((item) => {
-      // SAP ItemPrices is an array of price-list entries. Index 0 is usually
-      // the base price list. If it has a Price > 0 we use it.
+
       const basePrice = item.ItemPrices?.[0]?.Price || 0;
       return {
         itemCode: item.ItemCode,

@@ -1,15 +1,5 @@
-// BullMQ processor: daily idle lead scanner + manager escalation.
-// Flags leads with a sent quotation but no follow-up activity for >14 days,
-// marks their pending follow-ups overdue, and ESCALATES each idle lead to the
-// managers/admins (SOP §8 — "no lead may remain idle beyond 14 days") plus a
-// nudge to the assigned rep. Idempotent: a lead is escalated at most once per
-// 14-day window.
-
 import { databases } from '../../middleware/mysqlMiddleware.js';
 
-// Use the shared, correctly-configured pool (mysqlMiddleware loads dotenv +
-// uses DB_PASSWORD). The previous own-pool used DB_PASS/localhost and failed
-// to connect at runtime, silently disabling this cron.
 const pool = databases.telecaller;
 
 const query = (sql, params = []) =>
@@ -23,8 +13,7 @@ const getManagers = async () =>
 
 export default async function processIdleScan(job) {
   try {
-    // Idle = latest sent quotation, no completed follow-up, >14 days since the
-    // last activity. Join lead_extensions for the owner + customer name.
+
     const idleLeads = await query(`
       SELECT DISTINCT q.opportunity_doc_entry,
              q.id AS quotation_id,
@@ -48,7 +37,6 @@ export default async function processIdleScan(job) {
             )) > 14
     `);
 
-    // Mark any pending, past-due follow-ups as overdue.
     for (const lead of idleLeads) {
       await query(
         `UPDATE follow_up_tasks
@@ -58,7 +46,6 @@ export default async function processIdleScan(job) {
       );
     }
 
-    // Escalate to managers/admins (SOP §8). Idempotent per lead within 14 days.
     const managers = await getManagers();
     let escalated = 0;
     for (const lead of idleLeads) {
@@ -85,7 +72,7 @@ export default async function processIdleScan(job) {
           [mgr, title, body, link],
         );
       }
-      // Nudge the assigned rep too (if any).
+
       if (lead.assigned_to) {
         await query(
           `INSERT INTO notifications (recipient, type, title, body, link)

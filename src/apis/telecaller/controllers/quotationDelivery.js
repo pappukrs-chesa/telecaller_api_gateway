@@ -1,9 +1,3 @@
-// GET  /quotations/:id/preview-pdf   — generate PDF on demand, return public URL
-// POST /quotations/:id/send-whatsapp — Phase 5
-// Generate PDF, send via WhatsApp document template.
-// Follow-ups are NOT created here — they are created by the webhook handler
-// when WhatsApp delivery status reaches "delivered" (SOP §6).
-
 import { sendWhatsAppDocument } from '../../../utils/whatsappClient.js';
 import { generateQuotationPdf } from '../../../utils/quotationPdf.js';
 
@@ -18,9 +12,6 @@ const SERVER_URL = process.env.SERVER_PUBLIC_URL || 'http://localhost:4002';
 const inr = (n) =>
   Number(n).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
-// ── GET /quotations/:id/preview-pdf ─────────────────────────────────────
-// Generates the PDF on demand (idempotent — same file path for same version)
-// and returns the public URL. Does NOT change quotation status.
 export const previewQuotationPdf = async (req, res) => {
   const qId = Number(req.params.id);
   if (!Number.isInteger(qId)) {
@@ -53,7 +44,6 @@ export const previewQuotationPdf = async (req, res) => {
   }
 };
 
-// Shared send logic — used by both sendQuotationWhatsapp and retryQuotationSend.
 const _doSend = async (req, res, qId, phone, customerName) => {
   const lineItems = await promiseQuery(
     req.db.telecaller,
@@ -67,13 +57,9 @@ const _doSend = async (req, res, qId, phone, customerName) => {
     [qId],
   );
 
-  // 1. Generate PDF
   const { publicUrl, fileName } = await generateQuotationPdf(quotation, lineItems);
   const fullPdfUrl = `${SERVER_URL}${publicUrl}`;
 
-  // 2. Send via WhatsApp. If the send throws, mark the quotation 'failed' so
-  // retry-send (and the UI retry button) become reachable — a synchronous
-  // failure used to leave it stuck in 'draft', so retry-send 409'd forever.
   let messageId, dryRun;
   try {
     ({ messageId, dryRun } = await sendWhatsAppDocument({
@@ -96,7 +82,6 @@ const _doSend = async (req, res, qId, phone, customerName) => {
     throw sendErr;
   }
 
-  // 3. Update quotation status
   await promiseQuery(
     req.db.telecaller,
     `UPDATE quotations
@@ -105,7 +90,6 @@ const _doSend = async (req, res, qId, phone, customerName) => {
     [messageId || null, publicUrl, qId],
   );
 
-  // 4. Log in whatsapp_messages
   await promiseQuery(
     req.db.telecaller,
     `INSERT INTO whatsapp_messages
@@ -133,7 +117,7 @@ export const sendQuotationWhatsapp = async (req, res) => {
   }
 
   try {
-    // Fetch quotation
+
     const [quotation] = await promiseQuery(
       req.db.telecaller,
       'SELECT * FROM quotations WHERE id = ?',
@@ -149,7 +133,6 @@ export const sendQuotationWhatsapp = async (req, res) => {
       });
     }
 
-    // Discount approval gate — block send if discount > threshold without approval
     const DISCOUNT_THRESHOLD = parseFloat(process.env.DISCOUNT_LIMIT_PCT || process.env.DISCOUNT_THRESHOLD_PCT || '15');
     const discountPct = parseFloat(quotation.discount_pct) || 0;
     if (discountPct > DISCOUNT_THRESHOLD) {
@@ -169,8 +152,6 @@ export const sendQuotationWhatsapp = async (req, res) => {
       }
     }
 
-    // Follow-ups are created later by the WhatsApp webhook when
-    // delivery status reaches "delivered" (see webhooks.js).
     const result = await _doSend(req, res, qId, phone, customerName);
     res.json({
       success: true,
@@ -183,8 +164,6 @@ export const sendQuotationWhatsapp = async (req, res) => {
   }
 };
 
-// POST /quotations/:id/retry-send — resend a failed quotation
-// Resets status from 'failed' → 'draft', then re-sends via WhatsApp.
 export const retryQuotationSend = async (req, res) => {
   const qId = Number(req.params.id);
   if (!Number.isInteger(qId)) {
@@ -212,7 +191,6 @@ export const retryQuotationSend = async (req, res) => {
       });
     }
 
-    // Reset to draft so _doSend can proceed
     await promiseQuery(
       req.db.telecaller,
       `UPDATE quotations SET status = 'draft', wa_message_id = NULL WHERE id = ?`,

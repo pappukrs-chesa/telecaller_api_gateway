@@ -1,6 +1,3 @@
-// Seed drip_message_content from the DRIP_CONTENT constant (idempotent).
-//   npm run seed:drip
-// Re-run after editing DRIP_CONTENT in src/apis/telecaller/controllers/dripContent.js.
 import dotenv from 'dotenv';
 dotenv.config();
 import mysql from 'mysql2/promise';

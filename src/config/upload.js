@@ -7,8 +7,6 @@ import { dirname, resolve } from 'path';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 
-// All telecaller uploads (currently: design-fee payment proofs) go here.
-// Spec §11: file uploads through multer to /uploads/proofs/.
 const base = process.env.UPLOADS_DIR || './uploads';
 const uploadPath = resolve(__dirname, '..', '..', base, 'proofs');
 

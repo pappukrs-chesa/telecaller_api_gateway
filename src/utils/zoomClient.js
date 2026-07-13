@@ -1,16 +1,9 @@
-// Zoom Server-to-Server OAuth client — creates a real Zoom meeting for the
-// designer-led zoom-meeting flow and returns the join link.
-//
-// Auth: account_credentials grant (no per-user login). Access token cached for
-// its lifetime. Host is the S2S account owner via the `me` context (override
-// with ZOOM_HOST_USER). Degrades gracefully: if ZOOM_* env is missing,
-// createZoomMeeting() returns null so the booking still succeeds (no link).
 import axios from 'axios';
 
 const ACCOUNT_ID = process.env.ZOOM_ACCOUNT_ID;
 const CLIENT_ID = process.env.ZOOM_CLIENT_ID;
 const CLIENT_SECRET = process.env.ZOOM_CLIENT_SECRET;
-const HOST = process.env.ZOOM_HOST_USER || 'me'; // 'me' = the S2S account owner
+const HOST = process.env.ZOOM_HOST_USER || 'me';
 const TIMEZONE = process.env.ZOOM_TIMEZONE || 'Asia/Kolkata';
 const DEFAULT_DURATION = Number(process.env.ZOOM_DEFAULT_DURATION) || 40;
 
@@ -31,7 +24,7 @@ async function getToken() {
     timeout: 15000,
   });
   cachedToken = data.access_token;
-  tokenExpiresAt = Date.now() + ((data.expires_in || 3600) - 60) * 1000; // refresh 1 min early
+  tokenExpiresAt = Date.now() + ((data.expires_in || 3600) - 60) * 1000;
   return cachedToken;
 }
 
@@ -40,30 +33,23 @@ const authHeaders = async () => ({
   'Content-Type': 'application/json',
 });
 
-// Zoom honours a local-naive 'YYYY-MM-DDTHH:MM:SS' paired with `timezone`, so
-// the time the rep entered is used as-is (in Asia/Kolkata) rather than shifted.
 function toZoomLocal(startTime) {
   const s = typeof startTime === 'string' ? startTime : new Date(startTime).toISOString();
   return s.replace(/\.\d{3}/, '').replace(/Z$/i, '').slice(0, 19);
 }
 
-/**
- * Create a scheduled Zoom meeting.
- * @returns {Promise<{id, joinUrl, startUrl, passcode, hostEmail}|null>} — null if Zoom isn't configured.
- * Throws if configured but the API call fails (callers treat it as non-blocking).
- */
 export async function createZoomMeeting({ topic, startTime, durationMinutes, timezone } = {}) {
   if (!isZoomConfigured()) return null;
   const body = {
     topic: (topic || 'Chesa Dental — Zoom Meeting').slice(0, 200),
-    type: 2, // scheduled
+    type: 2,
     start_time: toZoomLocal(startTime),
     duration: Number(durationMinutes) || DEFAULT_DURATION,
     timezone: timezone || TIMEZONE,
     settings: {
       join_before_host: true,
       waiting_room: false,
-      approval_type: 2, // no registration required
+      approval_type: 2,
       audio: 'both',
       auto_recording: 'none',
     },
@@ -82,7 +68,6 @@ export async function createZoomMeeting({ topic, startTime, durationMinutes, tim
   };
 }
 
-// Reschedule (used when a meeting time changes — phase 2 wiring).
 export async function updateZoomMeeting(meetingId, { startTime, durationMinutes, topic } = {}) {
   if (!isZoomConfigured() || !meetingId) return;
   const patch = {};
@@ -93,7 +78,6 @@ export async function updateZoomMeeting(meetingId, { startTime, durationMinutes,
   await axios.patch(`${API}/meetings/${meetingId}`, patch, { headers: await authHeaders(), timeout: 15000 });
 }
 
-// Cancel the Zoom meeting (used on lead lost/cancelled — phase 2 wiring).
 export async function deleteZoomMeeting(meetingId) {
   if (!isZoomConfigured() || !meetingId) return;
   await axios.delete(`${API}/meetings/${meetingId}`, { headers: await authHeaders(), timeout: 15000 });

@@ -1,7 +1,3 @@
-// One-off cleanup: delete telecaller-test SalesOpportunities from Ashva Live.
-//   node scripts/cleanupOpps.js [fromId] [toId]   (default 2877..2891)
-// Safety: each opp is fetched first and ONLY deleted if its Remarks identify it
-// as telecaller-created ([telecaller] / TELECALLER-TEST). Anything else is skipped.
 import dotenv from 'dotenv';
 dotenv.config();
 import { sapRequest } from '../src/utils/SapLogin.js';

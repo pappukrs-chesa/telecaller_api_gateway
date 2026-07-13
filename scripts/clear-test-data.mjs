@@ -1,9 +1,3 @@
-// Clears all lead/CRM data from the telecaller MySQL DB.
-// Keeps: login (user accounts), _migrations
-// Does NOT touch SAP.
-//
-// Run: node scripts/clear-test-data.mjs
-
 import mysql from 'mysql2/promise';
 import dotenv from 'dotenv';
 dotenv.config();
@@ -31,14 +25,13 @@ const TABLES = [
 ];
 
 try {
-  // Show counts before
+
   console.log('── Before cleanup ─────────────────────');
   for (const t of TABLES) {
     const [[{ n }]] = await pool.query(`SELECT COUNT(*) AS n FROM \`${t}\``);
     if (n > 0) console.log(`  ${t.padEnd(25)} ${n} rows`);
   }
 
-  // Truncate in order (child tables first to avoid FK issues)
   console.log('\n── Clearing tables ────────────────────');
   await pool.query('SET FOREIGN_KEY_CHECKS = 0');
   for (const t of TABLES) {
@@ -47,7 +40,6 @@ try {
   }
   await pool.query('SET FOREIGN_KEY_CHECKS = 1');
 
-  // Verify
   console.log('\n── After cleanup ──────────────────────');
   for (const t of TABLES) {
     const [[{ n }]] = await pool.query(`SELECT COUNT(*) AS n FROM \`${t}\``);

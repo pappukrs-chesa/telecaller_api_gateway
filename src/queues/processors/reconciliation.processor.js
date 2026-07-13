@@ -1,22 +1,3 @@
-// P7.1 — orphaned-leads reconciliation (termination proof). Daily scan for leads that
-// are NOT terminal yet have fallen out of EVERY active workflow: no active drip, no
-// pending call_nudge, no scheduled callback, no pending follow-up, not re-qual-pending.
-// Such a lead would otherwise sit forever with nothing scheduled to touch it again — the
-// flowchart guarantees every lead ends in a terminal state, so an orphan is a process
-// leak. Each orphan raises a notification (idempotent within a week) so a human re-engages.
-//
-// Terminal (NOT an orphan): stage IN (closed_won/closed_lost/archived) OR dormant OR
-// opted-out. A drip row parked as 'exited_manual' counts as terminal-pending (the lead is
-// deliberately held), so it is NOT an orphan — hence the drip test covers status IN
-// ('active','exited_manual').
-//
-// Amendment 2 (decision #1) note: `le.stage` is now the MySQL last-known cache of the
-// SAP-native stage (kept fresh by write-through on every dashboard stage change). This
-// daily background scan reads the cache deliberately — a live per-lead SAP read across
-// hundreds of rows is not viable, and terminal states (closed/archived) are exactly
-// what write-through mirrors to the cache. This is an accepted eventual-consistency
-// boundary; worst case is one idempotent (weekly-deduped) notification.
-
 import { databases } from '../../middleware/mysqlMiddleware.js';
 import { recordTick } from '../../utils/engineMetrics.js';
 
@@ -26,9 +7,6 @@ const query = (sql, params = []) =>
     pool.query(sql, params, (err, rows) => (err ? reject(err) : resolve(rows)));
   });
 
-// The orphan predicate, factored out so the on-demand reconciliation endpoint
-// (GET /reports/reconciliation) reuses the exact same definition as the daily scan.
-// `p` is any mysql pool (req.db.telecaller for the endpoint, the module pool for the scan).
 export function findOrphans(p, limit = 200) {
   return new Promise((resolve, reject) => {
     p.query(
@@ -74,7 +52,7 @@ export default async function processReconciliation(job) {
       const managers = await getManagers();
       for (const o of orphans) {
         const link = `/leads/${o.id}`;
-        // Idempotency — don't re-raise the same orphan within a week.
+
         const [already] = await query(
           `SELECT id FROM notifications
              WHERE type = 'orphan_lead' AND link = ?
@@ -85,7 +63,7 @@ export default async function processReconciliation(job) {
 
         const title = `Orphaned lead #${o.id} — nothing scheduled`;
         const body = `${o.customer_name || `Lead #${o.id}`} is non-terminal (stage ${o.stage}) but has no active drip, callback, nudge, follow-up or re-qual. Re-engage or close it.`;
-        // Notify the owning rep (who dropped it) and escalate to managers for visibility.
+
         const recipients = new Set([...(o.assigned_to ? [o.assigned_to] : []), ...managers]);
         for (const recipient of recipients) {
           await query(

@@ -1,6 +1,3 @@
-// Integration: withTransaction(pool, fn) BEGIN…COMMIT/ROLLBACK semantics against the
-// real DB. Proves a throw mid-fn rolls back (the lead_extensions write does NOT persist),
-// a normal return COMMITs (the write persists), and tx.query returns rows for a SELECT.
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { withTransaction } from '../../src/utils/withTransaction.js';
@@ -24,7 +21,6 @@ test('throw mid-fn rolls back — stage UPDATE does not persist', async () => {
     /boom mid-transaction/,
   );
 
-  // The UPDATE was inside the rolled-back txn — committed state is unchanged.
   assert.equal(await stageOf(), 'new');
 });
 

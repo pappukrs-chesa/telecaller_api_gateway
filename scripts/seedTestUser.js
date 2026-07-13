@@ -1,9 +1,3 @@
-// Inserts a single telecaller user so you can log in for smoke testing.
-//   npm run seed:user
-//
-// Defaults: username=tester, password=test123 (md5 hash to match the
-// existing chesa login convention).
-
 import dotenv from 'dotenv';
 dotenv.config();
 

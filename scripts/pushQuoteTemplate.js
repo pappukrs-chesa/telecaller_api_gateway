@@ -1,15 +1,3 @@
-// Push a UTILITY WhatsApp template with a DOCUMENT (PDF) header + 3 body params
-// to Meta — the proper template for sending quotation PDFs (chesa's existing
-// create-template only does TEXT headers, so this implements the missing
-// document-header flow: resumable-upload -> header_handle -> create).
-//
-//   Required env (or pass via the shell):
-//     WHATSAPP_ACCESS_TOKEN   bearer token (already in telecaller .env; == chesa WHATSAPP_WEBHOOK_TOKEN)
-//     WHATSAPP_BUSINESS_ID    the WABA id   (NOT in any .env — provide it)
-//     WHATSAPP_APP_ID         the Meta App id (needed for the resumable upload)
-//   Optional: WA_TEMPLATE_NAME (default quotation_document_1), WA_TEMPLATE_LANG (default en)
-//
-//   node scripts/pushQuoteTemplate.js [--list]   (--list just lists existing templates)
 import dotenv from 'dotenv';
 dotenv.config();
 import axios from 'axios';
@@ -25,7 +13,6 @@ const LANG = process.env.WA_TEMPLATE_LANG || 'en';
 const die = (m) => { console.error('ERROR:', m); process.exit(1); };
 if (!TOKEN) die('WHATSAPP_ACCESS_TOKEN missing');
 
-// Body wording Meta will review. {{1}} customer, {{2}} quote number, {{3}} total.
 const BODY_TEXT =
   'Hi {{1}}, your quotation {{2}} from Chesa Dental is ready. Estimated total: {{3}}. ' +
   'The detailed quotation is attached as a PDF — please review it and reply here with any questions.';
@@ -41,7 +28,6 @@ async function listTemplates() {
   return data.data || [];
 }
 
-// Build a tiny sample quotation PDF (Meta only needs a representative example file).
 function sampledPdf() {
   return new Promise((resolve, reject) => {
     const doc = new PDFDocument({ size: 'A4', margin: 50 });
@@ -59,7 +45,6 @@ function sampledPdf() {
   });
 }
 
-// Derive the Meta App id from the token (no need to ask for it).
 async function getAppId() {
   if (process.env.WHATSAPP_APP_ID) return process.env.WHATSAPP_APP_ID;
   const { data } = await axios.get(`${GRAPH}/${VER}/debug_token`, {
@@ -71,10 +56,9 @@ async function getAppId() {
   return appId;
 }
 
-// Meta resumable upload -> returns a header_handle for the template example.
 async function uploadHeaderHandle(pdfBuffer) {
   const APP_ID = await getAppId();
-  // 1) start session
+
   const start = await axios.post(`${GRAPH}/${VER}/${APP_ID}/uploads`, null, {
     params: {
       file_name: 'quotation_sample.pdf',
@@ -83,9 +67,9 @@ async function uploadHeaderHandle(pdfBuffer) {
       access_token: TOKEN,
     },
   });
-  const sessionId = start.data?.id; // e.g. "upload:abc..."
+  const sessionId = start.data?.id;
   if (!sessionId) die('No upload session id returned from Meta');
-  // 2) upload bytes (note: 'OAuth <token>' scheme + file_offset:0 for the file step)
+
   const fin = await axios.post(`${GRAPH}/${VER}/${sessionId}`, pdfBuffer, {
     headers: { Authorization: `OAuth ${TOKEN}`, file_offset: 0, 'Content-Type': 'application/pdf' },
     maxBodyLength: Infinity,
