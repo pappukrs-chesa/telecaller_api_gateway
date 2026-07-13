@@ -1,6 +1,3 @@
-// Ashva-only SAP session manager. Shape mirrors chesa_api_gateway's SapLogin
-// so that when the merge happens this file can be deleted and the existing
-// one reused without controller changes.
 import axios from 'axios';
 import https from 'https';
 import NodeCache from 'node-cache';
@@ -14,14 +11,11 @@ const sessionCache = new NodeCache({ stdTTL: 1800, checkperiod: 1400 });
 
 const httpsAgent = new https.Agent({ keepAlive: true, rejectUnauthorized: false });
 
-// Only ashva is provisioned for the telecaller app. The map shape is kept so
-// callers can still pass `dbType` and get a clear error if they try anything
-// else, matching the main gateway's CheckSession surface.
 const DB_CONFIGS = {
   ashva_live: {
     database: 'ASHVA_LIVE',
     username: process.env.SAPUSERNAME || 'manager',
-    password: process.env.SAPPASSWORD || 'Ikyam@321',
+    password: process.env.SAPPASSWORD || 'Ashva@2025',
   },
 };
 
@@ -53,8 +47,7 @@ const login = async (dbConfig) => {
         error.code === 'ETIMEDOUT' ||
         error.code === 'ECONNABORTED' ||
         error.code === 'ECONNRESET';
-      // Ashva's SLD intermittently rejects the first login with 401 / -306
-      // "Fail to NONE-SSO login from SLD"; a short backoff + retry clears it.
+
       const sapCode = error.response?.data?.error?.code;
       const isSldFlake =
         error.response?.status === 401 || sapCode === -306 || sapCode === '-306';
@@ -89,8 +82,6 @@ export const invalidateSession = (dbType = 'ashva_live') => {
   sessionCache.del(`session_id_${dbType}`);
 };
 
-// Wrapper around axios that auto-retries once on SAP 301 (session expired).
-// All telecaller controllers should call SAP via this helper.
 export const sapRequest = async ({
   dbType = 'ashva_live',
   method,

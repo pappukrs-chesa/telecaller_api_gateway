@@ -1,18 +1,3 @@
-// Post-test cleanup. Run after a round of staging tests:
-//
-//   npm run cleanup
-//
-// What it does:
-//   1. MySQL — truncates every telecaller table in DB_NAME_TELECALLER.
-//      (Safe: that schema only ever holds telecaller data.)
-//   2. SAP — lists every BP + SalesOpportunity created by this gateway
-//      whose Remarks/Notes contain the TEST_TAG. It does NOT auto-delete
-//      SAP rows — Service Layer DELETE on these object types is restricted
-//      in practice, and we'd rather you eyeball the list and remove via
-//      the SAP B1 UI / DI API than risk a wrong wipe.
-//
-// Refuses to run unless TEST_MODE=true to avoid touching real data.
-
 import dotenv from 'dotenv';
 dotenv.config();
 
@@ -71,7 +56,6 @@ async function listSapTestRows() {
 
   const httpsAgent = new https.Agent({ rejectUnauthorized: false, keepAlive: true });
 
-  // 1. Login.
   const loginResp = await axios.post(
     `${BASE_URL}/Login`,
     {
@@ -85,10 +69,6 @@ async function listSapTestRows() {
   if (!sid) throw new Error('SAP login failed');
   const cookie = `B1SESSION=${sid}; ROUTEID=.node3`;
 
-  // 2. BPs with [TELECALLER-TEST] in CardName.
-  // SAP B1 OData supports contains() through `substringof` in some versions
-  // and `contains()` in others — we use startswith on CardName since we
-  // prepend the tag.
   const bpFilter = encodeURIComponent(`startswith(CardName,'${TEST_TAG}')`);
   const bpResp = await axios.get(
     `${BASE_URL}/BusinessPartners?$filter=${bpFilter}&$select=CardCode,CardName,Cellular,CreateDate`,
@@ -100,9 +80,6 @@ async function listSapTestRows() {
     console.log(`    ${bp.CardCode}  ${bp.CardName}  (${bp.Cellular || '-'})`);
   });
 
-  // 3. Sales opportunities tagged in Remarks.
-  // SAP doesn't support contains() on Remarks on every build — fall back to
-  // startswith on Remarks (we prepend the tag at the start).
   const oppFilter = encodeURIComponent(`startswith(Remarks,'${TEST_TAG}')`);
   const oppResp = await axios.get(
     `${BASE_URL}/SalesOpportunities?$filter=${oppFilter}&$select=DocEntry,SequentialNo,CardCode,CardName,StartDate`,

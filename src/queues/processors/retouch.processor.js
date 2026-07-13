@@ -1,9 +1,3 @@
-// 24-month re-touch scanner (P5.4). Daily. An 'already purchased' lead is parked
-// with reactivate_by = +24 months (routeOutcome.scheduleReTouch). When that date
-// comes due, clear the parked state and re-seed FIRST CONTACT (flowchart:
-// already-purchased → 24-month re-touch → FIRST CONTACT). Targets the re-touch
-// marker so it never collides with the six-month reactivation reminder scanner.
-
 import { databases } from '../../middleware/mysqlMiddleware.js';
 import { withTransaction } from '../../utils/withTransaction.js';
 import { reseedFirstContact } from '../../apis/telecaller/controllers/firstContact.js';

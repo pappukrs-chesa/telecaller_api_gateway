@@ -1,17 +1,5 @@
-// Meeting notification email utility.
-// Sends a branded HTML email via Office 365 SMTP (same approach as chesa_api_gateway/PostEmail.js).
-// Called after zoom + physical meeting scheduling — non-blocking (errors are logged, not thrown).
-//
-// Recipients:
-//   - Customer (email from SAP BP, if available)
-//   - Telecaller (email from login table, if available)
-//   - Extra emails entered by telecaller in the form
-
 import nodemailer from 'nodemailer';
 
-// Office 365 SMTP sender — same working config as the main gateway's order-
-// confirmation mailer. Only the password is read from env (MEETING_MAIL_PASS);
-// the from-address defaults to the shared sender and can be overridden via env.
 const MAIL_USER = process.env.MEETING_MAIL_USER || 'manojkumarp@chesadentalcare.com';
 const MAIL_PASS = process.env.MEETING_MAIL_PASS;
 
@@ -27,19 +15,17 @@ const createTransporter = () =>
     tls: { ciphers: 'SSLv3' },
   });
 
-// ─── HTML template ───────────────────────────────────────────────────────────
-
 function buildMeetingEmailHtml({
-  meetingType,   // 'zoom' | 'physical'
-  meetingAt,     // Date
+  meetingType,
+  meetingAt,
   customerName,
   telecallerName,
   equipment,
   budgetRange,
-  location,      // physical only
+  location,
   notes,
   stage,
-  zoomJoinUrl,   // zoom only — the customer-safe join link
+  zoomJoinUrl,
 }) {
   const typeLabel   = meetingType === 'zoom' ? 'Zoom Meeting' : 'Physical Meeting';
   const typeColor   = meetingType === 'zoom' ? '#6366f1' : '#16a34a';
@@ -121,25 +107,6 @@ function buildMeetingEmailHtml({
 </html>`;
 }
 
-// ─── Public send function ─────────────────────────────────────────────────────
-
-/**
- * Send meeting notification emails. Non-blocking — errors are logged, not thrown.
- *
- * @param {object} opts
- * @param {'zoom'|'physical'} opts.meetingType
- * @param {Date|string} opts.meetingAt
- * @param {string} [opts.customerName]
- * @param {string} [opts.customerEmail]    — from SAP BP
- * @param {string} [opts.telecallerName]
- * @param {string} [opts.telecallerEmail]  — from login table
- * @param {string[]} [opts.extraEmails]    — CC emails entered by telecaller
- * @param {string} [opts.equipment]
- * @param {string} [opts.budgetRange]
- * @param {string} [opts.location]
- * @param {string} [opts.notes]
- * @param {string} [opts.stage]
- */
 export async function sendMeetingEmail({
   meetingType, meetingAt,
   customerName, customerEmail,
@@ -152,7 +119,6 @@ export async function sendMeetingEmail({
     return;
   }
 
-  // Build recipient list: customer first, then extra emails
   const to = [customerEmail, ...extraEmails].filter(Boolean);
   if (!to.length && !telecallerEmail) {
     console.warn('[meeting-email] No recipients — skipping email');

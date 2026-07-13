@@ -1,15 +1,3 @@
-// Phase 0 discovery for the call-activity feature. READ-ONLY.
-// Run on the server (internal SAP network reachable):  node scripts/probeSapActivities.js [oppDocEntry]
-//
-// Confirms the exact Service-Layer field names before you enable
-// SAP_PUSH_CALL_ACTIVITIES / SAP_CALL_ACTIVITY_TYPE / SAP_STAGE_ACTIVITY_FIELD.
-// It prints:
-//   1. The `Activity` entity properties (subject/type/date/HandledBy/Closed …)
-//   2. The `SalesOpportunitiesLine` properties — find the one that links a stage
-//      row to an activity (DB OPR1.AtcEntry) → that name goes in SAP_STAGE_ACTIVITY_FIELD
-//   3. Available ActivityTypes (OCLT subjects) → pick one for SAP_CALL_ACTIVITY_TYPE
-//   4. A real opportunity's lines so you can see LineNum / StageKey shape
-
 import dotenv from 'dotenv';
 dotenv.config();
 
@@ -18,7 +6,6 @@ import { TELECALLER_SAP_DB } from '../src/config/apiConfigSetup.js';
 
 const BASE_URL = process.env.BASE_URL;
 
-// Pull the <Property .../> names out of a named <EntityType> block in $metadata XML.
 function propsOf(xml, entityName) {
   const re = new RegExp(`<EntityType Name="${entityName}"[\\s\\S]*?</EntityType>`);
   const block = xml.match(re)?.[0];

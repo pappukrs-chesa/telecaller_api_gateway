@@ -1,9 +1,3 @@
-// One-time script: create CRM UDFs on SAP Ashva SalesOpportunities (OOPR).
-// Run from telecaller_api_gateway root:
-//   node scripts/create-udfs.mjs
-//
-// Safe to re-run — already-existing UDFs are skipped.
-
 import axios from 'axios';
 import https from 'https';
 import dotenv from 'dotenv';
@@ -46,7 +40,7 @@ async function createUdf(sessionId, udf) {
   } catch (err) {
     const code = err.response?.data?.error?.code;
     const msg  = err.response?.data?.error?.message?.value || err.message;
-    // -5002 = already exists, -2035 = duplicate — both mean "already there, skip"
+
     if (code === -5002 || code === '-5002' || msg?.toLowerCase().includes('already exist') || msg?.toLowerCase().includes('duplicate')) {
       console.log(`  ~ U_${udf.Name} already exists — skipped`);
     } else {

@@ -1,20 +1,9 @@
-// Lead closure — Phase 6 (SOP Section 9).
-//
-// PUT /leads/:id/close — outcome-specific validation:
-//   WON:  signed_quote (file), advance_payment_proof (file), dispatch_date, installation_date
-//   LOST: lost_reason, competitor_name?, price_gap_range?, reactivation_flag?
-//
-// WON  → creates SAP Sales Order
-// LOST → updates SAP Opportunity stage; if reactivation_flag → auto-move to 6_plus_month
-
 import { sapRequest } from '../../../utils/SapLogin.js';
 import { TELECALLER_SAP_DB } from '../../../config/apiConfigSetup.js';
 import { PROOFS_PUBLIC_PREFIX } from '../../../config/upload.js';
 
 const BASE_URL = process.env.BASE_URL;
-// SAP U_* UDFs (U_CrmStage, U_CompetitorEval, U_LostReason) must be pre-created
-// in Ashva. Until then, including them makes SAP reject the whole PATCH so the
-// standard closure fields (Status/ClosingPercentage) never apply. Gate them.
+
 const SAP_SYNC_UDFS = process.env.SAP_SYNC_UDFS === 'true';
 
 const promiseQuery = (pool, sql, params = []) =>
@@ -40,7 +29,7 @@ export const closeLead = async (req, res) => {
   }
 
   try {
-    // Check lead exists
+
     const [ext] = await promiseQuery(
       req.db.telecaller,
       'SELECT * FROM lead_extensions WHERE opportunity_doc_entry = ?',
@@ -50,7 +39,6 @@ export const closeLead = async (req, res) => {
       return res.status(404).json({ success: false, message: 'Lead not found' });
     }
 
-    // Check not already closed
     const [existingClosure] = await promiseQuery(
       req.db.telecaller,
       'SELECT id FROM closure_records WHERE opportunity_doc_entry = ?',
@@ -71,11 +59,9 @@ export const closeLead = async (req, res) => {
   }
 };
 
-// ── WON ─────────────────────────────────────────────────────────────
 async function handleWon(req, res, oppId, ext) {
   const { dispatchDate, installationDate } = req.body || {};
 
-  // File uploads: signedQuote + advancePaymentProof
   const signedQuoteFile = req.files?.signedQuote?.[0];
   const paymentProofFile = req.files?.advancePaymentProof?.[0];
 
@@ -95,10 +81,9 @@ async function handleWon(req, res, oppId, ext) {
   const signedQuoteUrl = `${PROOFS_PUBLIC_PREFIX}/${signedQuoteFile.filename}`;
   const paymentProofUrl = `${PROOFS_PUBLIC_PREFIX}/${paymentProofFile.filename}`;
 
-  // Try to create SAP Sales Order
   let sapDocEntry = null;
   try {
-    // Get latest quotation for line items
+
     const [latestQuote] = await promiseQuery(
       req.db.telecaller,
       `SELECT * FROM quotations
@@ -138,7 +123,6 @@ async function handleWon(req, res, oppId, ext) {
     console.warn('closeLead WON: SAP Sales Order failed (non-blocking):', sapErr.response?.data || sapErr.message);
   }
 
-  // Insert closure record
   await promiseQuery(
     req.db.telecaller,
     `INSERT INTO closure_records
@@ -148,14 +132,12 @@ async function handleWon(req, res, oppId, ext) {
     [oppId, signedQuoteUrl, paymentProofUrl, dispatchDate, installationDate, sapDocEntry, req.user?.username || 'unknown'],
   );
 
-  // Update lead stage
   await promiseQuery(
     req.db.telecaller,
     `UPDATE lead_extensions SET stage = 'closed_won' WHERE opportunity_doc_entry = ?`,
     [oppId],
   );
 
-  // Enrich SAP Opportunity with WON closure data (non-blocking)
   const wonToday = new Date().toISOString().split('T')[0];
   sapRequest({
     dbType: TELECALLER_SAP_DB,
@@ -184,7 +166,6 @@ async function handleWon(req, res, oppId, ext) {
   });
 }
 
-// ── LOST ────────────────────────────────────────────────────────────
 async function handleLost(req, res, oppId, ext) {
   const { lostReason, competitorName, priceGapRange, reactivationFlag, notes } = req.body || {};
 
@@ -194,10 +175,7 @@ async function handleLost(req, res, oppId, ext) {
       message: `lostReason is required — one of: ${VALID_LOST_REASONS.join(', ')}`,
     });
   }
-  // SOP §8: competitor_name and price_gap_range are required for LOST closure
-  // ONLY when the lost reason is 'competitor' or 'price'. For the other reasons
-  // (timing, features, budget, no_response, went_local, other) they are optional,
-  // so those reasons can actually be submitted (they stored as NULL below).
+
   const needsCompetitor = lostReason === 'competitor' || lostReason === 'price';
   if (needsCompetitor && !competitorName) {
     return res.status(422).json({
@@ -211,7 +189,7 @@ async function handleLost(req, res, oppId, ext) {
       message: `priceGapRange is required — one of: ${VALID_PRICE_GAPS.join(', ')}`,
     });
   }
-  // If priceGapRange is supplied for any other reason, it must still be valid.
+
   if (priceGapRange && !VALID_PRICE_GAPS.includes(priceGapRange)) {
     return res.status(422).json({
       success: false,
@@ -219,15 +197,9 @@ async function handleLost(req, res, oppId, ext) {
     });
   }
 
-  // NOTE: declare reactivate BEFORE it is used. It was previously read inside
-  // the SAP patch payload below while declared further down — a temporal-dead-
-  // zone ReferenceError that crashed every LOST closure.
   const reactivate = reactivationFlag === true || reactivationFlag === 'true';
   const newStage = reactivate ? 'six_month_funnel' : 'closed_lost';
 
-  // Write the CRM closure record + stage FIRST (system of record), then enrich
-  // SAP. Doing SAP before the DB writes risked marking the opportunity Lost in
-  // SAP while the CRM recorded nothing if a later step failed.
   await promiseQuery(
     req.db.telecaller,
     `INSERT INTO closure_records
@@ -243,8 +215,6 @@ async function handleLost(req, res, oppId, ext) {
     [newStage, oppId],
   );
 
-  // Enrich SAP Opportunity with full LOST closure data (non-blocking, best-effort).
-  // ClosingPercentage is the valid SAP SalesOpportunities field (NOT SalesProbability).
   const lostToday = new Date().toISOString().split('T')[0];
   sapRequest({
     dbType: TELECALLER_SAP_DB,
@@ -276,7 +246,6 @@ async function handleLost(req, res, oppId, ext) {
   });
 }
 
-// ── GET /leads/:id/closure ──────────────────────────────────────────
 export const getClosureRecord = async (req, res) => {
   const oppId = Number(req.params.id);
   if (!Number.isInteger(oppId)) {

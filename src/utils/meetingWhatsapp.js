@@ -1,26 +1,3 @@
-// Meeting notification over WhatsApp.
-//
-// A booked meeting is a BUSINESS-INITIATED message, so it goes out as a Meta-APPROVED
-// TEMPLATE (window-exempt — no 24h care-window gating). The content differs by type:
-//   • physical → the venue + date/time ("details")
-//   • zoom     → the join link + date/time
-//
-// Every send is LOGGED to whatsapp_messages (message_type='meeting') so it shows up in
-// the lead's Replies thread with delivery receipts, exactly like recovery/quotation sends.
-//
-// Non-blocking: a WhatsApp failure NEVER breaks the booking — this returns a structured
-// { ok, ... } result the caller reports; it does not throw.
-//
-// Templates (each Meta-approved with 3 BODY vars, in order):
-//   {{1}} = customer/doctor name
-//   {{2}} = meeting date & time (pre-formatted, e.g. "12 Jul 2026, 04:30 pm")
-//   {{3}} = join link (zoom) OR venue text (physical)
-// Env (all optional — sensible defaults so DRY-RUN works with no config change):
-//   WHATSAPP_MEETING_TEMPLATE_ZOOM     — zoom template name
-//   WHATSAPP_MEETING_TEMPLATE_PHYSICAL — physical template name
-//   WHATSAPP_MEETING_TEMPLATE          — fallback for both (legacy, default 'meeting_confirmation')
-// Until templates are approved, set WHATSAPP_DRY_RUN=true to log instead of sending.
-
 import { sendWhatsAppTemplate } from './whatsappClient.js';
 
 const GENERIC = process.env.WHATSAPP_MEETING_TEMPLATE || 'meeting_confirmation';
@@ -29,13 +6,11 @@ const TEMPLATE_BY_TYPE = {
   physical: process.env.WHATSAPP_MEETING_TEMPLATE_PHYSICAL || GENERIC,
 };
 const LANG = process.env.WHATSAPP_MEETING_LANG || 'en';
-const DEFAULT_CC = process.env.WHATSAPP_DEFAULT_COUNTRY_CODE || '91'; // India
+const DEFAULT_CC = process.env.WHATSAPP_DEFAULT_COUNTRY_CODE || '91';
 
 const promiseQuery = (pool, sql, params = []) =>
   new Promise((resolve, reject) => pool.query(sql, params, (e, r) => (e ? reject(e) : resolve(r))));
 
-// Normalize to E.164 digits (no '+'). Bare 10-digit Indian numbers get the country
-// code prefixed; numbers that already include it are left as-is.
 function toWhatsAppNumber(phone) {
   const d = String(phone || '').replace(/\D/g, '');
   if (!d) return null;
@@ -43,20 +18,6 @@ function toWhatsAppNumber(phone) {
   return d;
 }
 
-/**
- * Send (and log) the meeting-confirmation WhatsApp to the customer.
- * @param {object} o
- * @param {object} [o.db]           — telecaller MySQL pool (req.db.telecaller) — enables thread logging
- * @param {number} [o.oppId]        — lead opportunity_doc_entry (for the log row)
- * @param {string} o.phone          — customer phone/WhatsApp (any format)
- * @param {string} o.customerName   — doctor / lead name
- * @param {Date|string} o.meetingAt
- * @param {'zoom'|'physical'} [o.meetingType]
- * @param {string} [o.joinUrl]      — Zoom join link (zoom only)
- * @param {string} [o.location]     — venue label (physical only)
- * @param {string} [o.address]      — venue address (physical only)
- * @returns {Promise<{ok:boolean, dryRun?:boolean, messageId?:string|null, templateName?:string, summary?:string, skipped?:boolean, reason?:string, error?:string}>}
- */
 export async function sendMeetingWhatsApp({
   db, oppId, phone, customerName, meetingAt,
   meetingType = 'zoom', joinUrl, location, address,
@@ -71,7 +32,6 @@ export async function sendMeetingWhatsApp({
     day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit',
   });
 
-  // 3rd body variable + the human-readable thread summary differ by meeting type.
   let where;
   let summary;
   if (meetingType === 'physical') {
@@ -94,9 +54,6 @@ export async function sendMeetingWhatsApp({
     return { ok: false, error: msg };
   }
 
-  // Log to the WhatsApp thread (so it renders in the Replies chat + gets delivery
-  // receipts). Best-effort — a logging failure must not turn a successful send into
-  // an error the rep sees.
   if (db && oppId) {
     try {
       await promiseQuery(

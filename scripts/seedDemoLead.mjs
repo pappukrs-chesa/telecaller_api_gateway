@@ -1,19 +1,3 @@
-// Seed ONE demo telecaller lead directly into MySQL, bypassing SAP.
-//
-//   npm run seed:lead                 # default demo lead (Dr. Suresh Kumar)
-//   node scripts/seedDemoLead.mjs     # same
-//
-// Why this exists: `POST /api/telecaller/leads` opens a SAP B1 Service Layer
-// session to create the BusinessPartner + SalesOpportunity. When SAP is down
-// (or you just want a throwaway lead for a UI walkthrough), this inserts a
-// fully-renderable lead_extensions row so the lead shows up in the tester's
-// Pipeline and can be driven through the whole funnel in the dashboard.
-//
-// Everything is tagged with TEST_TAG in the customer name so `npm run
-// cleanup:leads` (scripts/cleanupDemoLeads.mjs) can find and remove it.
-//
-// Safe: refuses to run unless the schema name looks like a test/staging DB.
-
 import dotenv from 'dotenv';
 dotenv.config();
 import mysql from 'mysql2/promise';
@@ -21,8 +5,7 @@ import mysql from 'mysql2/promise';
 const TEST_TAG = process.env.TEST_TAG || '[TELECALLER-TEST]';
 const DEMO_PHONE = process.env.DEMO_PHONE || '919108337755';
 const OWNER = process.env.SEED_LEAD_OWNER || 'tester';
-// A stable doc-entry in a high "test" range so re-running just updates the row
-// instead of piling up duplicates (opportunity_doc_entry is UNIQUE).
+
 const OPP = Number(process.env.SEED_LEAD_OPP || 990711);
 
 const dbName = process.env.DB_NAME_TELECALLER;
@@ -33,7 +16,7 @@ if (!/staging|test/i.test(dbName)) {
 
 const lead = {
   opportunity_doc_entry: OPP,
-  customer_card_code: null,                       // null → no SAP BP lookup on render
+  customer_card_code: null,
   customer_name: `${TEST_TAG} Dr. Suresh Kumar`,
   phone: DEMO_PHONE,
   whatsapp_number: DEMO_PHONE,
@@ -44,9 +27,9 @@ const lead = {
   equipment_interest: 'Dental Chair (Gnatus)',
   purchase_type: 'new_setup',
   assigned_to: OWNER,
-  stage: 'new',                                   // lands in Pipeline
+  stage: 'new',
   first_call_route: 'pending',
-  phone_verified: 0,                              // rep verifies the number first
+  phone_verified: 0,
 };
 
 const cols = Object.keys(lead);

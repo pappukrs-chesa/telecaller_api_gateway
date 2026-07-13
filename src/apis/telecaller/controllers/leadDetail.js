@@ -1,13 +1,3 @@
-// GET /api/telecaller/leads/:id
-// Aggregates everything the LeadDetailView in the dashboard needs in a
-// single round-trip: the extension row, the attempt history, current drip
-// state, and recent meetings. Keeps the frontend from juggling 4 requests.
-//
-// SAP enrichment (Phase 1 — BP Enrichment):
-// After loading the extension row, fetches BusinessPartner data from SAP
-// (phone, email, city, real name) and merges it into the response.
-// Falls back to MySQL values if SAP is unavailable.
-
 import { getBpFromSap } from '../../../utils/sapBpCache.js';
 import { projectClosure } from './drip.js';
 import * as sapOpportunity from '../../../services/sapOpportunity.js';
@@ -33,14 +23,8 @@ export const getLeadDetail = async (req, res) => {
       return res.status(404).json({ success: false, message: 'Lead not found' });
     }
 
-    // Only reach out to SAP when MySQL is missing the contact basics. New leads
-    // persist phone/city locally (see createLead), so the common path skips the
-    // slow live BP fetch entirely and the page loads instantly. Legacy leads
-    // with no local contact still get best-effort SAP enrichment.
     const needsSapEnrichment = !(extension.phone && extension.city);
-    // Amendment 2 (decision #1): stage + predicted-close are SAP-native — read them
-    // LIVE so the dashboard never shows a stale stage. Decision #6: on a SAP outage we
-    // fall back to the MySQL last-known cache (catch → null) so the lead stays viewable.
+
     const [sapBp, sapOpp, [attempts, drip, meetings, whatsapp, quotations, inbound, firstContact]] = await Promise.all([
       needsSapEnrichment ? getBpFromSap(extension.customer_card_code) : Promise.resolve(null),
       sapOpportunity.read(oppId).catch((err) => {
@@ -79,7 +63,7 @@ export const getLeadDetail = async (req, res) => {
          ORDER BY created_at DESC`,
         [oppId],
       ),
-      // P6.6 — classified inbound WhatsApp replies. P6.7 — first-contact campaign state.
+
       promiseQuery(
         req.db.telecaller,
         `SELECT id, intent, body, received_at FROM whatsapp_inbound
@@ -95,8 +79,6 @@ export const getLeadDetail = async (req, res) => {
     ]),
     ]);
 
-    // Issue 4 — attach the projected nurture completion + current stage so the
-    // Drip tab can show the predicted closure and the full end-to-end sequence.
     const dripRow = drip[0] || null;
     const dripWithProjection = dripRow
       ? {
@@ -112,21 +94,18 @@ export const getLeadDetail = async (req, res) => {
       data: {
         extension: {
           ...extension,
-          // MySQL-first: show what the telecaller captured at intake; only fall
-          // back to live SAP BP values when the local column is empty (legacy
-          // leads created before contact persistence).
+
           customer_name: extension.customer_name || sapBp?.cardName || null,
           phone:         extension.phone           || sapBp?.phone  || null,
           phone2:        extension.whatsapp_number  || sapBp?.phone2 || null,
           email:         extension.email            || sapBp?.email  || null,
           city:          extension.city             || sapBp?.city   || null,
-          // SAP-native, live-read (decision #1). When the live read succeeds these
-          // win over the MySQL cache; on outage we keep the cached column values.
+
           stage:                  sapOpp?.stage                ?? extension.stage,
           predicted_closing_date: sapOpp?.predictedClosingDate ?? extension.predicted_closing_date,
           closing_percentage:     sapOpp?.closingPercentage    ?? null,
         },
-        // Tells the FE whether the SAP-native fields above are live or last-known cache.
+
         sapLive: !!sapOpp,
         attempts,
         drip: dripWithProjection,

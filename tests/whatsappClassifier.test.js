@@ -1,4 +1,3 @@
-// Unit tests for the WhatsApp inbound classifier (P4.2).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 

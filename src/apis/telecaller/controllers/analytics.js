@@ -1,12 +1,3 @@
-// Dashboard analytics — Phase 7 (Home Dashboard real data).
-//
-// GET /api/telecaller/analytics/dashboard — aggregated KPIs + chart data
-// GET /api/telecaller/analytics/flow-oversight — manager flow-oversight (P7.3/P7.4/P7.5)
-// GET /api/telecaller/reports/reconciliation — live orphan list (P7.1)
-//
-// Manager / admin roles see team-wide data (no user filter) plus a
-// per-telecaller breakdown.  Telecallers see only their own data.
-
 import { getLatestTick } from '../../../utils/engineMetrics.js';
 import { findOrphans } from '../../../queues/processors/reconciliation.processor.js';
 
@@ -20,10 +11,8 @@ export const getDashboardAnalytics = async (req, res) => {
   const role = req.user?.role || '';
   const db = req.db.telecaller;
 
-  // Managers & admins see all users; telecallers see only themselves
   const isTeamView = role === 'manager' || role === 'admin';
 
-  // Build WHERE fragments: empty for team view, user-filtered otherwise
   const userFilter = isTeamView ? '' : 'AND attempted_by = ?';
   const userFilterAssigned = isTeamView ? '' : 'AND assigned_to = ?';
   const userFilterScheduled = isTeamView ? '' : 'AND scheduled_by = ?';
@@ -33,9 +22,9 @@ export const getDashboardAnalytics = async (req, res) => {
   const userParam = isTeamView ? [] : [username];
 
   try {
-    // Run all queries in parallel
+
     const queries = [
-      // 0: Today's call stats
+
       promiseQuery(db, `
         SELECT
           COUNT(*) AS total_calls,
@@ -45,7 +34,6 @@ export const getDashboardAnalytics = async (req, res) => {
         WHERE DATE(attempted_at) = CURDATE() ${userFilter}
       `, [...userParam]),
 
-      // 1: Weekly call trend (last 7 days)
       promiseQuery(db, `
         SELECT
           DATE_FORMAT(attempted_at, '%a') AS day,
@@ -58,7 +46,6 @@ export const getDashboardAnalytics = async (req, res) => {
         ORDER BY DATE(attempted_at)
       `, [...userParam]),
 
-      // 2: Pipeline stage distribution
       promiseQuery(db, `
         SELECT stage, COUNT(*) AS count
         FROM lead_extensions
@@ -66,14 +53,12 @@ export const getDashboardAnalytics = async (req, res) => {
         GROUP BY stage
       `, [...userParam]),
 
-      // 3: Meetings this week
       promiseQuery(db, `
         SELECT COUNT(*) AS count
         FROM meeting_records
         WHERE YEARWEEK(meeting_at) = YEARWEEK(CURDATE()) ${userFilterScheduled}
       `, [...userParam]),
 
-      // 4: Closures this month
       promiseQuery(db, `
         SELECT outcome, COUNT(*) AS count
         FROM closure_records
@@ -81,7 +66,6 @@ export const getDashboardAnalytics = async (req, res) => {
         GROUP BY outcome
       `, [...userParam]),
 
-      // 5: Recent activity (last 10 actions)
       promiseQuery(db, `
         (SELECT 'call' AS type, outcome AS result, le.customer_name AS lead_name,
                 la.attempted_at AS time, la.opportunity_doc_entry AS lead_id,
@@ -101,7 +85,6 @@ export const getDashboardAnalytics = async (req, res) => {
         ORDER BY time DESC LIMIT 10
       `, [...userParam, ...userParam]),
 
-      // 6: Quotation stats this month
       promiseQuery(db, `
         SELECT
           COUNT(*) AS total,
@@ -112,7 +95,6 @@ export const getDashboardAnalytics = async (req, res) => {
         WHERE MONTH(created_at) = MONTH(CURDATE()) AND YEAR(created_at) = YEAR(CURDATE()) ${userFilterCreated}
       `, [...userParam]),
 
-      // 7: SLA breach count (already team-wide, no user filter needed)
       promiseQuery(db, `
         SELECT
           SUM(sla_summary_breached) AS summary_breaches,
@@ -122,10 +104,9 @@ export const getDashboardAnalytics = async (req, res) => {
       `),
     ];
 
-    // 8: Team breakdown — only for manager/admin
     if (isTeamView) {
       queries.push(
-        // Per-telecaller stats this month
+
         promiseQuery(db, `
           SELECT
             le.assigned_to AS username,
@@ -186,7 +167,6 @@ export const getDashboardAnalytics = async (req, res) => {
     const quotes = quotationStats[0] || { total: 0, sent: 0, read: 0, pipeline_value: 0 };
     const sla = slaBreaches[0] || { summary_breaches: 0, quote_breaches: 0 };
 
-    // Build stage distribution for pie chart
     const stageMap = {};
     for (const row of stageCounts) stageMap[row.stage] = row.count;
     const totalLeads = stageCounts.reduce((s, r) => s + r.count, 0);
@@ -229,7 +209,6 @@ export const getDashboardAnalytics = async (req, res) => {
       })),
     };
 
-    // Add team breakdown for managers
     if (isTeamView) {
       payload.teamBreakdown = teamBreakdownRows.map(r => ({
         username: r.username,
@@ -249,11 +228,6 @@ export const getDashboardAnalytics = async (req, res) => {
   }
 };
 
-// P7.3/P7.4/P7.5 — manager flow-oversight. Team-wide aggregations across every branch and
-// end-state of the lead journey: disposition distribution, callback exhaustion, first-contact
-// health, inbound-by-intent + opt-out, archived/re-qual volume, nudge health, drip state, the
-// unmatched-inbound list, and live engine health (last drip tick + last reconciliation).
-// Route-gated to manager/admin (requireRole) — this is team-wide data with no owner filter.
 export const getFlowOversight = async (req, res) => {
   const db = req.db.telecaller;
   try {
@@ -261,39 +235,39 @@ export const getFlowOversight = async (req, res) => {
       dispositions, callbacks, firstContact, inboundIntent, inboundTotals,
       endStates, nudges, drip, unmatchedInbound, leadTotal,
     ] = await Promise.all([
-      // Disposition distribution over the last 30 days (all 6 outcomes)
+
       promiseQuery(db, `SELECT outcome, COUNT(*) AS count FROM lead_attempts
                         WHERE attempted_at >= DATE_SUB(NOW(), INTERVAL 30 DAY) GROUP BY outcome`),
-      // Callback exhaustion — pending callbacks + those at the retry cap
+
       promiseQuery(db, `SELECT
                           SUM(callback_at IS NOT NULL) AS pending,
                           SUM(callback_retry_count >= 2) AS exhausted
                         FROM lead_extensions`),
-      // First-contact campaign health
+
       promiseQuery(db, `SELECT status, COUNT(*) AS count FROM first_contact_state GROUP BY status`),
-      // Inbound by classifier intent (last 30 days)
+
       promiseQuery(db, `SELECT intent, COUNT(*) AS count FROM whatsapp_inbound
                         WHERE received_at >= DATE_SUB(NOW(), INTERVAL 30 DAY) GROUP BY intent`),
       promiseQuery(db, `SELECT COUNT(*) AS total, SUM(matched = 1) AS matched, SUM(matched = 0) AS unmatched
                         FROM whatsapp_inbound WHERE received_at >= DATE_SUB(NOW(), INTERVAL 30 DAY)`),
-      // End-state volumes
+
       promiseQuery(db, `SELECT
                           SUM(stage = 'archived') AS archived,
                           SUM(dormant_since IS NOT NULL) AS dormant,
                           SUM(COALESCE(requalify_pending,0) = 1) AS requal_pending,
                           SUM(COALESCE(whatsapp_opted_out,0) = 1) AS opted_out
                         FROM lead_extensions`),
-      // Call-nudge health (pending + overdue)
+
       promiseQuery(db, `SELECT
                           SUM(status = 'pending') AS pending,
                           SUM(status = 'pending' AND scheduled_at < NOW()) AS overdue
                         FROM call_nudges`),
-      // Drip state
+
       promiseQuery(db, `SELECT
                           SUM(status = 'active') AS active,
                           SUM(status = 'exited_manual') AS parked
                         FROM drip_sequence_state`),
-      // Unmatched-inbound list (P7.4) — uses idx_unmatched(matched, received_at)
+
       promiseQuery(db, `SELECT id, from_phone, body, intent, received_at FROM whatsapp_inbound
                         WHERE matched = 0 ORDER BY received_at DESC LIMIT 20`),
       promiseQuery(db, `SELECT COUNT(*) AS total FROM lead_extensions`),
@@ -347,8 +321,6 @@ export const getFlowOversight = async (req, res) => {
   }
 };
 
-// P7.1 — live orphan reconciliation report (on-demand). Reuses the exact orphan
-// predicate the daily scanner uses (findOrphans). Route-gated to manager/admin.
 export const getReconciliation = async (req, res) => {
   try {
     const orphans = await findOrphans(req.db.telecaller, 200);

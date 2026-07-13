@@ -1,5 +1,3 @@
-// Unit tests for first-contact campaign data ops (P8.7 partial). Stubbed tx.
-
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -32,7 +30,7 @@ test('cadence: 6 touches, 4 calls, spans 12 days', () => {
 });
 
 test('seedFirstContact (new) creates state only — worker materialises touches', async () => {
-  const tx = makeTx([]); // not yet seeded
+  const tx = makeTx([]);
   const r = await seedFirstContact(tx, 1);
   assert.equal(r.seeded, true);
   assert.ok(did(tx, 'INSERT INTO first_contact_state'));

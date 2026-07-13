@@ -1,11 +1,5 @@
-// BullMQ processor: create in-app notifications.
-// Jobs are enqueued by other controllers/processors when events happen.
-// Job data: { recipient, type, title, body, link }
-
 import { databases } from '../../middleware/mysqlMiddleware.js';
 
-// Shared, correctly-configured pool (the previous own-pool used DB_PASS/localhost
-// and failed to connect at runtime, silently disabling notification delivery).
 const pool = databases.telecaller;
 
 const query = (sql, params = []) =>

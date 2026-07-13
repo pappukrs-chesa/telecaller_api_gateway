@@ -1,5 +1,3 @@
-// Login controller. Follows the existing chesa pattern: md5 password hash
-// in the `login` table, JWT issued with role + username.
 import crypto from 'crypto';
 import jwt from 'jsonwebtoken';
 

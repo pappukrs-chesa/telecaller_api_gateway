@@ -1,14 +1,3 @@
-// Queue read endpoints — feed the sidebar tabs in the dashboard.
-//
-//   GET /api/telecaller/queue/no-response
-//   GET /api/telecaller/queue/drip
-//   GET /api/telecaller/queue/idle
-//   GET /api/telecaller/queue/dormant
-//   GET /api/telecaller/queue/counts
-//
-// Each view is shaped to match the types in lib/types/lead.ts so the
-// frontend repository layer can drop its mock fixtures without remapping.
-
 import { getBpBatch } from '../../../utils/sapBpCache.js';
 import { projectClosure, TRACK_CADENCE_DAYS } from './drip.js';
 import { DRIP_CONTENT } from './dripContent.js';
@@ -19,14 +8,9 @@ const promiseQuery = (pool, sql, params = []) =>
   });
 
 const IDLE_DAYS = Number(process.env.IDLE_THRESHOLD_DAYS) || 14;
-// Amendment 2 (Theme 6) — brand-new-lead neglect threshold (hours). Mirror the scanner.
+
 const NEGLECT_HOURS = Number(process.env.NEGLECT_THRESHOLD_HOURS) || 24;
 
-// Issue 3 — reply-indicator columns for a queue row. Correlated subqueries on
-// whatsapp_inbound expose whether the lead has an UNREAD reply (acknowledged_at
-// IS NULL), the latest reply text/intent, and when it arrived — so the FE can show
-// a "Replied" badge + snippet on the list without an extra round-trip. `oppCol` is
-// a trusted column reference (e.g. 'le.opportunity_doc_entry'), never user input.
 const replyFields = (oppCol) => `
          (SELECT EXISTS(SELECT 1 FROM whatsapp_inbound wi
             WHERE wi.opportunity_doc_entry = ${oppCol} AND wi.acknowledged_at IS NULL)) AS has_unread_reply,
@@ -38,12 +22,6 @@ const replyFields = (oppCol) => `
             WHERE wi.opportunity_doc_entry = ${oppCol} ORDER BY wi.received_at DESC LIMIT 1) AS last_inbound_intent,
          (${awaitingReplyExpr(oppCol)}) AS awaiting_reply`;
 
-// A lead is "awaiting a reply" when the customer's latest inbound arrived AFTER the
-// rep's last MANUAL WhatsApp reply (or there's been no manual reply yet) — STOP
-// opt-outs excluded. Merely opening/seeing the thread does NOT clear this; only
-// sending a reply (which logs a 'manual' whatsapp_messages row, newer than the
-// inbound) does. This drives the awaiting-reply nav counts and the row "Needs reply"
-// badge. `oppCol` is a trusted column reference, never user input.
 const awaitingReplyExpr = (oppCol) => `EXISTS (
            SELECT 1 FROM whatsapp_inbound awi
             WHERE awi.opportunity_doc_entry = ${oppCol}
@@ -53,11 +31,6 @@ const awaitingReplyExpr = (oppCol) => `EXISTS (
                    WHERE awm.opportunity_doc_entry = ${oppCol} AND awm.message_type = 'manual'),
                 '1970-01-01 00:00:00'))`;
 
-// The lead's MOST RECENT call disposition (for "Last: <outcome>" / "Fresh call" on
-// the Calls-Due + Upcoming surfaces). Restricted to genuine CALL rows (call/retry_call)
-// so a whatsapp_recovery 'replied' row can't masquerade as the last call outcome.
-// Returns NULL when the lead has never been called → the FE shows "Fresh call".
-// `oppCol` is a trusted column reference, never user input.
 const lastOutcomeFields = (oppCol) => `
          (SELECT la.outcome FROM lead_attempts la
             WHERE la.opportunity_doc_entry = ${oppCol} AND la.attempt_type IN ('call','retry_call')
@@ -68,10 +41,6 @@ const lastOutcomeFields = (oppCol) => `
               AND la.superseded_at IS NULL
             ORDER BY la.attempted_at DESC, la.id DESC LIMIT 1) AS last_outcome_at`;
 
-// Shared SAP BP enrichment for the "thin" segment queues (dormant / reactivation /
-// requalification / six-month): fill customer_name + phone from the BP cache when the
-// MySQL columns are null, so every segment row shows the same identity as the Active
-// pipeline. Rows must SELECT le.customer_card_code (+ customer_name, phone) for this.
 const enrichIdentity = async (rows) => {
   const cardCodes = rows.map((r) => r.customer_card_code).filter(Boolean);
   const bpMap = cardCodes.length ? await getBpBatch(cardCodes) : new Map();
@@ -126,7 +95,6 @@ ${replyFields('le.opportunity_doc_entry')}
       [req.user?.username || ''],
     );
 
-    // SAP BP enrichment — batch fetch real customer names (NodeCache hits make this fast)
     const cardCodes = rows.map(r => r.customer_card_code).filter(Boolean);
     const bpMap = cardCodes.length ? await getBpBatch(cardCodes) : new Map();
 
@@ -134,8 +102,7 @@ ${replyFields('le.opportunity_doc_entry')}
       const bp = bpMap.get(r.customer_card_code);
       return {
         ...r,
-        // Uniform lead identity (Amendment 2 Theme 1): the pipeline row must carry the
-        // same phone/city the Calls-Due / lead-detail surfaces show — MySQL-first, SAP BP fallback.
+
         customer_name: r.customer_name || bp?.cardName,
         phone: r.phone || bp?.phone || null,
         city: r.city || bp?.city || null,
@@ -197,13 +164,12 @@ ${replyFields('d.opportunity_doc_entry')}
        ORDER BY d.next_message_at ASC`,
     );
 
-    // SAP BP enrichment — surface real customer name + phone for lead identity
     const cardCodes = rows.map(r => r.customer_card_code).filter(Boolean);
     const bpMap = cardCodes.length ? await getBpBatch(cardCodes) : new Map();
 
     const enriched = rows.map(r => {
       const bp = bpMap.get(r.customer_card_code);
-      // Issue 4 — projected completion + current stage for the queue row.
+
       const projection = projectClosure(r.track, r.started_at, r.messages_sent, r.next_message_at);
       return {
         ...r,
@@ -274,7 +240,6 @@ ${replyFields('le.opportunity_doc_entry')}
   }
 };
 
-// Reactivation queue — leads handed back from sales.
 export const getReactivationQueue = async (req, res) => {
   try {
     const rows = await promiseQuery(
@@ -301,8 +266,6 @@ ${replyFields('le.opportunity_doc_entry')}
   }
 };
 
-// Re-qualification queue — leads flagged for a fresh timeline+budget capture
-// (drip reply / WhatsApp "changed details" / not-interested-timing). P5.5.
 export const getRequalificationQueue = async (req, res) => {
   try {
     const rows = await promiseQuery(
@@ -322,8 +285,6 @@ ${replyFields('le.opportunity_doc_entry')}
   }
 };
 
-// Calls-Due worklist — the rep's pending call_nudges (first contact, callbacks,
-// drip anchors, re-qual), oldest-due first, with SAP-enriched phone. P6.8.
 export const getCallingQueue = async (req, res) => {
   try {
     const rows = await promiseQuery(
@@ -348,7 +309,6 @@ ${lastOutcomeFields('cn.opportunity_doc_entry')}
       [req.user?.username || ''],
     );
 
-    // Phone enrichment — prefer the locally-captured number, fall back to SAP BP.
     const cardCodes = rows.map((r) => r.customer_card_code).filter(Boolean);
     const bpMap = cardCodes.length ? await getBpBatch(cardCodes) : new Map();
     const enriched = rows.map((r) => {
@@ -369,12 +329,6 @@ ${lastOutcomeFields('cn.opportunity_doc_entry')}
       };
     });
 
-    // Engine-independent safety net: surface DUE drip CALL anchors straight from the
-    // drip state. The drip engine normally materialises a drip_anchor call_nudge when a
-    // call touch comes due — but if the worker is lagging or not running, the lead would
-    // never reach Calls Due. So we also pull active drip leads whose CURRENT touch is a
-    // 'call' and whose next_message_at has arrived, and add them here. Deduped by opp:
-    // once a real pending nudge exists (engine ran), that one wins and this is skipped.
     const haveOpp = new Set(enriched.map((e) => Number(e.id)));
     const dripRows = await promiseQuery(
       req.db.telecaller,
@@ -392,9 +346,9 @@ ${lastOutcomeFields('d.opportunity_doc_entry')}
     const dripCardCodes = dripRows.map((r) => r.customer_card_code).filter(Boolean);
     const dripBp = dripCardCodes.length ? await getBpBatch(dripCardCodes) : new Map();
     for (const r of dripRows) {
-      if (haveOpp.has(Number(r.id))) continue;                  // already has a pending nudge
+      if (haveOpp.has(Number(r.id))) continue;
       const touch = DRIP_CONTENT[r.track]?.[r.current_message_index];
-      if (touch?.channel !== 'call') continue;                  // current touch isn't a call
+      if (touch?.channel !== 'call') continue;
       const bp = dripBp.get(r.customer_card_code);
       enriched.push({
         id: r.id, reason: 'drip_anchor', scheduled_at: r.next_message_at,
@@ -408,7 +362,6 @@ ${lastOutcomeFields('d.opportunity_doc_entry')}
       });
     }
 
-    // Oldest-due first across both sources.
     enriched.sort((a, b) => new Date(a.scheduled_at) - new Date(b.scheduled_at));
     res.json({ success: true, data: enriched });
   } catch (err) {
@@ -416,11 +369,6 @@ ${lastOutcomeFields('d.opportunity_doc_entry')}
   }
 };
 
-// Six-month funnel — long-cycle leads or reactivation-flagged, PLUS the 24-month
-// re-touch pool (P6.12). 'already purchased' leads are parked with reactivate_by =
-// +24 months (routeOutcome.scheduleReTouch); they sit archived until the retouch
-// scanner re-seeds them, so surface them here (with a `retouch` marker the FE
-// badges distinctly) instead of leaving them invisible in the funnel.
 export const getSixMonthQueue = async (req, res) => {
   try {
     const rows = await promiseQuery(
@@ -457,12 +405,6 @@ ${replyFields('le.opportunity_doc_entry')}
   }
 };
 
-// The forward schedule of CALL touches for a drip lead. Drip tracks interleave
-// WhatsApp touches with periodic 'call' anchors (dripContent.js); this walks from the
-// current index to the end, projecting each remaining call's date from next_message_at
-// + the cadence gap. So a 1-month lead returns [day0, day3, day9, day17] dates, etc.
-// Only FUTURE calls (on/after `boundaryMs` = start of tomorrow) are returned — a call
-// due TODAY belongs in Calls Due, not the upcoming list.
 const dripCallSchedule = (track, currentIndex, nextMessageAt, boundaryMs) => {
   const cadence = TRACK_CADENCE_DAYS[track];
   const content = DRIP_CONTENT[track];
@@ -474,7 +416,7 @@ const dripCallSchedule = (track, currentIndex, nextMessageAt, boundaryMs) => {
     if (content[i]?.channel === 'call') {
       const gapDays = Math.max(0, (cadence[i] ?? cadence[cadence.length - 1]) - (cadence[idx] ?? 0));
       const at = new Date(anchor.getTime() + gapDays * 86_400_000);
-      if (at.getTime() < boundaryMs) continue; // due today/overdue → it's in Calls Due, not "upcoming"
+      if (at.getTime() < boundaryMs) continue;
       calls.push({
         touchIndex: i,
         at,
@@ -486,22 +428,14 @@ const dripCallSchedule = (track, currentIndex, nextMessageAt, boundaryMs) => {
   return calls;
 };
 
-// Upcoming calls — everything scheduled for a FUTURE day (tomorrow onward), so the rep
-// can see what's coming before it drops into "Calls Due — Today" on its date. Two parts:
-//   • scheduled — real future call_nudges (callbacks, re-qual, first-contact retries)
-//   • drip      — the projected forward drip-call timeline per active drip lead
-// On the scheduled day each automatically moves into Calls Due (the Today query's date
-// filter lets it in) and leaves this list. Powers the "Upcoming Calls" modal.
 export const getUpcomingDripCalls = async (req, res) => {
   try {
-    // Start of tomorrow (server-local, which the rest of the scheduling uses) — the
-    // boundary between "due today / overdue" (Calls Due) and "upcoming" (this list).
+
     const startOfTomorrow = new Date();
     startOfTomorrow.setHours(0, 0, 0, 0);
     startOfTomorrow.setDate(startOfTomorrow.getDate() + 1);
     const boundaryMs = startOfTomorrow.getTime();
 
-    // ── (1) Future real call_nudges (callbacks etc., NOT drip — drip is projected below)
     const schedRows = await promiseQuery(
       req.db.telecaller,
       `SELECT cn.opportunity_doc_entry AS id, cn.reason, cn.scheduled_at, cn.slot,
@@ -518,7 +452,6 @@ ${lastOutcomeFields('cn.opportunity_doc_entry')}
       [req.user?.username || ''],
     );
 
-    // ── (2) Active drip leads, for the projected forward call schedule
     const dripRows = await promiseQuery(
       req.db.telecaller,
       `SELECT d.opportunity_doc_entry AS id, d.track, d.current_message_index, d.next_message_at,
@@ -556,7 +489,7 @@ ${lastOutcomeFields('d.opportunity_doc_entry')}
     const drip = dripRows
       .map((r) => {
         const calls = dripCallSchedule(r.track, r.current_message_index, r.next_message_at, boundaryMs);
-        if (!calls.length) return null; // no FUTURE call touches left (due ones are in Calls Due)
+        if (!calls.length) return null;
         const bp = bpMap.get(r.customer_card_code);
         return {
           id: r.id,
@@ -642,8 +575,6 @@ export const getQueueCounts = async (req, res) => {
       [owner],
     );
 
-    // P7.6 — badge counts for the four Phase-6 views (archived / requalification /
-    // calls-due / re-touch). Each mirrors the owner-scoping of its list query.
     const [archived] = await promiseQuery(
       req.db.telecaller,
       `SELECT COUNT(*) AS n FROM lead_extensions
@@ -673,11 +604,6 @@ export const getQueueCounts = async (req, res) => {
       [owner],
     );
 
-    // WhatsApp awaiting-reply badges — leads whose customer replied and the rep has
-    // NOT yet replied back (viewing doesn't clear it; only sending a reply does).
-    // Scoped to each surface: Pipeline counts active leads awaiting a reply; Calls Due
-    // counts those that also have a pending call_nudge. These replace the raw queue-size
-    // badges on the Calls Due / Pipeline nav items.
     const [pipelineAwaitingReply] = await promiseQuery(
       req.db.telecaller,
       `SELECT COUNT(*) AS n FROM lead_extensions le
@@ -696,7 +622,6 @@ export const getQueueCounts = async (req, res) => {
       [owner],
     );
 
-    // Amendment 2 (Theme 6) — brand-new leads with ZERO activity past the 24h mark.
     const [neglected] = await promiseQuery(
       req.db.telecaller,
       `SELECT COUNT(*) AS n FROM lead_extensions le

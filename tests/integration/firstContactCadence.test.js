@@ -1,9 +1,3 @@
-// P2 — integration: the first-contact campaign lifecycle against the real DB.
-// Mirrors routeOutcome.integration.test.js: seed a lead, run the tx-aware
-// firstContact controllers inside a real BEGIN…COMMIT, then assert the MySQL
-// side-effects (first_contact_state row + call_nudges worklist). All firstContact
-// functions take a withTransaction `tx` handle (tx.query), so each case wraps the
-// call in withTransaction(pool, …). Assigned id range: 992400-992419.
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { withTransaction } from '../../src/utils/withTransaction.js';
@@ -29,11 +23,11 @@ const nudges = (id) =>
 after(async () => { await cleanupLeads(IDS); await closeAll(); });
 
 test('FIRST_CONTACT constants match the spec (6 touches / 4 call attempts)', () => {
-  // Sanity-check the exported shape the rest of the suite relies on.
+
   assert.equal(FIRST_CONTACT_CALL_LIMIT, 4);
   assert.equal(FIRST_CONTACT_TOUCHES.length, 6);
   assert.equal(FIRST_CONTACT_TOUCHES.filter((t) => t.channel === 'call').length, 4);
-  assert.equal(FIRST_CONTACT_TOUCHES[0].channel, 'call'); // touch 0 is a call
+  assert.equal(FIRST_CONTACT_TOUCHES[0].channel, 'call');
 });
 
 test('seedFirstContact creates an active state row at touch 0', async () => {
@@ -51,7 +45,6 @@ test('seedFirstContact creates an active state row at touch 0', async () => {
   assert.notEqual(row.next_touch_at, null);
   assert.equal(row.ended_at, null);
 
-  // Idempotent: a second seed is a no-op (campaign already exists).
   const again = await withTransaction(pool, (tx) => seedFirstContact(tx, ID));
   assert.equal(again.seeded, false);
 });
@@ -70,7 +63,7 @@ test('materializeAndAdvance schedules the touch-0 call nudge and advances the in
       assignedTo: 'tester',
     }),
   );
-  // Touch 0 is a call → action 'call_scheduled', advanced to touch 1.
+
   assert.equal(res.action, 'call_scheduled');
   assert.equal(res.nextIndex, 1);
 
@@ -80,7 +73,7 @@ test('materializeAndAdvance schedules the touch-0 call nudge and advances the in
   assert.equal(n.reason, 'first_contact');
   assert.equal(n.status, 'pending');
   assert.equal(n.touch_index, 0);
-  assert.equal(n.slot, 'morning'); // touch 0 slot is morning → callSlot('morning')
+  assert.equal(n.slot, 'morning');
   assert.equal(n.assigned_to, 'tester');
   assert.notEqual(n.scheduled_at, null);
 
@@ -120,7 +113,7 @@ test('reachFirstContact ends the campaign reached and cancels pending first_cont
       oppId: ID, currentIndex: 0, dueAt: row[0].next_touch_at, assignedTo: 'tester',
     });
   });
-  // Precondition: a pending first_contact nudge exists.
+
   assert.equal((await nudges(ID)).filter((n) => n.status === 'pending').length, 1);
 
   await withTransaction(pool, (tx) => reachFirstContact(tx, ID, 'engaged on call'));
@@ -140,7 +133,6 @@ test('exhaustFirstContact ends the campaign exhausted; call_attempts_used reache
   await seedLead(ID);
   await withTransaction(pool, (tx) => seedFirstContact(tx, ID));
 
-  // Bump call_attempts_used one disposition at a time toward FIRST_CONTACT_CALL_LIMIT.
   for (let i = 0; i < FIRST_CONTACT_CALL_LIMIT; i++) {
     await withTransaction(pool, (tx) =>
       tx.query(

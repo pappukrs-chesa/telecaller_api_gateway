@@ -1,18 +1,3 @@
-// Single qualification (Amendment 2, Theme 3 — collapse rapid + full into ONE bar).
-//
-//   PUT /api/telecaller/leads/:id/qualify
-//
-// Amendment 2 drops the two-stage rapid/full split: there is now ONE qualification
-// with the UNION of all fields, all mandatory, landing the lead at a single
-// 'qualified' stage. The SAP-native side (PredictedClosingDate + Competitors + stage)
-// is written AWAITED (decision #1) and the response reports `sapSynced` so the rep
-// sees a re-sync warning on failure — the MySQL qualification capture always commits
-// (CRM-side source of truth), so a flaky Ashva never loses the rep's work.
-//
-// Re-qualification: when a lead was flagged `requalify_pending`, the predicted close is
-// floored at >= 6 months out (REQUAL_MIN_CLOSE_MONTHS) per Amendment 2 Theme 5, and the
-// pending flag is cleared on completion.
-
 import { sapRequest } from '../../../utils/SapLogin.js';
 import { TELECALLER_SAP_DB } from '../../../config/apiConfigSetup.js';
 import { syncUdfsToSap } from '../../../utils/sapUdfSync.js';
@@ -21,31 +6,24 @@ import { enumValidationError } from '../../../utils/dbErrors.js';
 import { sapErrorMessage } from '../../../services/sapWriteErrors.js';
 
 const BASE_URL = process.env.BASE_URL;
-const REQUAL_MIN_CLOSE_MONTHS = 6; // Amendment 2 Theme 5 — re-qualified lead closes >= 6mo out.
+const REQUAL_MIN_CLOSE_MONTHS = 6;
 
 const promiseQuery = (pool, sql, params = []) =>
   new Promise((resolve, reject) => {
     pool.query(sql, params, (err, rows) => (err ? reject(err) : resolve(rows)));
   });
 
-// Frontend timeline bucket → closing-date offset (days) for the SAP predicted close.
 const TIMELINE_TO_DAYS = {
   '1_month':       30,
   '3_months':      90,
   '6_plus_months': 180,
-  // singular variants tolerated
+
   '3_month':       90,
   '6_plus_month':  180,
 };
 
 const ymd = (d) => d.toISOString().slice(0, 10);
 
-/**
- * NULL out every captured qualification field for a lead. Used by re-qualification
- * (start fresh — "never carry stale data forward") and by manual drip exit (the lead
- * drops back to unqualified). Does NOT touch stage — the caller sets that.
- * @param {object} q  promiseQuery-bound pool runner: (sql, params) => Promise
- */
 export const clearQualification = (run, oppId) =>
   run(
     `UPDATE lead_extensions SET
@@ -62,9 +40,6 @@ export const clearQualification = (run, oppId) =>
     [oppId],
   );
 
-/**
- * PUT /leads/:id/qualify — the single qualification bar.
- */
 export const qualifyLead = async (req, res) => {
   const oppId = Number(req.params.id);
   const {
@@ -77,8 +52,6 @@ export const qualifyLead = async (req, res) => {
     return res.status(400).json({ success: false, message: 'Invalid lead id' });
   }
 
-  // The union bar — ALL fields mandatory (decision #3). `timeline`/`timelineBucket`
-  // are accepted interchangeably; phoneVerified must be explicitly true.
   const tl = timeline || timelineBucket;
   const required = {
     decisionMaker, dentistType, practiceType,
@@ -97,7 +70,7 @@ export const qualifyLead = async (req, res) => {
   }
 
   try {
-    // Was this a re-qualification? (drives the >= 6-month predicted-close floor.)
+
     const [pre] = await promiseQuery(
       req.db.telecaller,
       `SELECT requalify_pending FROM lead_extensions WHERE opportunity_doc_entry = ? LIMIT 1`,
@@ -106,7 +79,6 @@ export const qualifyLead = async (req, res) => {
     if (!pre) return res.status(404).json({ success: false, message: 'Lead not found' });
     const wasRequal = !!pre.requalify_pending;
 
-    // Predicted close from the timeline bucket, floored at +6mo on re-qualification.
     const days = TIMELINE_TO_DAYS[tl] || 30;
     let predicted = new Date(Date.now() + days * 86_400_000);
     if (wasRequal) {
@@ -116,9 +88,6 @@ export const qualifyLead = async (req, res) => {
     }
     const predictedClose = ymd(predicted);
 
-    // ONE MySQL write: all union fields, the single 'qualified' stage, the predicted-
-    // close cache, and clear the re-qual flag. Stage only advances from pre-meeting
-    // states so we never regress a lead already in a meeting/handover/closed state.
     await promiseQuery(
       req.db.telecaller,
       `UPDATE lead_extensions SET
@@ -145,9 +114,6 @@ export const qualifyLead = async (req, res) => {
       ],
     );
 
-    // SAP-native write-through (decision #1): predicted close + competitors + stage,
-    // AWAITED. The MySQL capture above is already committed, so on a SAP failure we
-    // report sapSynced=false (rep re-syncs) rather than losing the qualification.
     let sapSynced = true;
     let sapReason = null;
     if (BASE_URL) {
@@ -170,8 +136,6 @@ export const qualifyLead = async (req, res) => {
       }
     }
 
-    // UDF sync (non-blocking, gated by SAP_SYNC_UDFS) — best-effort mirror of the
-    // captured fields onto the opportunity UDFs.
     syncUdfsToSap(oppId, {
       phone_verified: true,
       decision_maker: decisionMaker,

@@ -1,16 +1,5 @@
-// BullMQ processor: daily reactivation reminder scanner.
-//
-// SOP §8 / Spec §9.1 — "Reactivation flag: auto-moves to 6+ Month funnel."
-// Scans leads in stage='six_month_funnel' whose reactivate_by date falls within
-// the next 7 days and sends an in-app notification to the assigned telecaller.
-//
-// Idempotency: skips any lead that already has a pending reactivation_reminder
-// notification created within the last 7 days to avoid duplicate pings.
-
 import { databases } from '../../middleware/mysqlMiddleware.js';
 
-// Shared, correctly-configured pool (the previous own-pool used DB_PASS/localhost
-// and failed to connect at runtime, silently disabling this cron).
 const pool = databases.telecaller;
 
 const query = (sql, params = []) =>
@@ -20,7 +9,7 @@ const query = (sql, params = []) =>
 
 export default async function processReactivationScan(job) {
   try {
-    // Find leads due for reactivation within the next 7 days
+
     const dueLeads = await query(`
       SELECT
         le.opportunity_doc_entry,
@@ -44,7 +33,6 @@ export default async function processReactivationScan(job) {
       const { opportunity_doc_entry, customer_name, assigned_to, reactivate_by } = lead;
       if (!assigned_to) continue;
 
-      // Idempotency: skip if a reminder was already sent in the last 7 days
       const [existing] = await query(
         `SELECT id FROM notifications
          WHERE recipient = ?

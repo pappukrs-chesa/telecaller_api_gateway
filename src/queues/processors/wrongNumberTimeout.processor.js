@@ -1,8 +1,3 @@
-// Wrong-number timeout scanner (P5.6). Daily. A 'wrong_number' disposition starts
-// a 7-day alt-channel recovery clock (wrong_number_at). If the number isn't
-// recovered in that window, the lead is archived (flowchart: wn_d "no → Archived")
-// and any pending call_nudges are swept.
-
 import { databases } from '../../middleware/mysqlMiddleware.js';
 import { pushStageToSap } from '../../utils/sapStageSync.js';
 

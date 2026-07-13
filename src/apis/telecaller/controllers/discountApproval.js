@@ -1,13 +1,3 @@
-// Discount approval workflow — Phase 6 (SOP Section 7).
-//
-// Endpoints:
-//   GET  /config/discount-limit              — current threshold
-//   GET  /quotations/:id/approval-status     — approval status for a quotation
-//   POST /quotations/:id/request-approval    — request manager approval (notifies managers)
-//   PUT  /approvals/:id/approve              — manager approves (notifies requester)
-//   PUT  /approvals/:id/reject               — manager rejects (notifies requester)
-//   GET  /approvals/pending                  — all pending (manager view)
-
 import { notificationQueue, safeAdd } from '../../../queues/index.js';
 
 const promiseQuery = (pool, sql, params = []) =>
@@ -15,7 +5,6 @@ const promiseQuery = (pool, sql, params = []) =>
     pool.query(sql, params, (err, rows) => (err ? reject(err) : resolve(rows)));
   });
 
-// Fetch all manager/admin usernames to notify
 async function getManagerUsernames(db) {
   const rows = await promiseQuery(
     db,
@@ -26,7 +15,6 @@ async function getManagerUsernames(db) {
 
 const DISCOUNT_THRESHOLD = parseFloat(process.env.DISCOUNT_LIMIT_PCT || process.env.DISCOUNT_THRESHOLD_PCT || '15');
 
-// ── GET /config/discount-limit ──────────────────────────────────────
 export const getDiscountLimit = (req, res) => {
   res.json({
     success: true,
@@ -34,7 +22,6 @@ export const getDiscountLimit = (req, res) => {
   });
 };
 
-// ── GET /quotations/:id/approval-status ─────────────────────────────
 export const getApprovalStatus = async (req, res) => {
   const qId = Number(req.params.id);
   if (!Number.isInteger(qId)) {
@@ -76,7 +63,6 @@ export const getApprovalStatus = async (req, res) => {
   }
 };
 
-// ── POST /quotations/:id/request-approval ───────────────────────────
 export const requestApproval = async (req, res) => {
   const qId = Number(req.params.id);
   if (!Number.isInteger(qId)) {
@@ -101,8 +87,6 @@ export const requestApproval = async (req, res) => {
       });
     }
 
-    // Block a duplicate request when one is already pending OR already approved
-    // for this quotation (a rejected one may be re-requested after revision).
     const [existing] = await promiseQuery(
       req.db.telecaller,
       "SELECT id, status FROM discount_approvals WHERE quotation_id = ? AND status IN ('pending','approved') ORDER BY requested_at DESC LIMIT 1",
@@ -126,7 +110,6 @@ export const requestApproval = async (req, res) => {
       [qId, discountPct, DISCOUNT_THRESHOLD, requestedBy],
     );
 
-    // Notify all managers/admins about the pending approval (non-blocking)
     getManagerUsernames(req.db.telecaller)
       .then(managers =>
         Promise.all(
@@ -153,7 +136,6 @@ export const requestApproval = async (req, res) => {
   }
 };
 
-// ── PUT /approvals/:id/approve ──────────────────────────────────────
 export const approveDiscount = async (req, res) => {
   const aId = Number(req.params.id);
   if (!Number.isInteger(aId)) {
@@ -181,7 +163,6 @@ export const approveDiscount = async (req, res) => {
       [reviewedBy, notes || null, aId],
     );
 
-    // Notify the requester that their discount was approved (non-blocking)
     safeAdd(notificationQueue, 'discount-approved', {
       recipient: approval.requested_by,
       type: 'discount_approved',
@@ -200,7 +181,6 @@ export const approveDiscount = async (req, res) => {
   }
 };
 
-// ── PUT /approvals/:id/reject ───────────────────────────────────────
 export const rejectDiscount = async (req, res) => {
   const aId = Number(req.params.id);
   if (!Number.isInteger(aId)) {
@@ -228,7 +208,6 @@ export const rejectDiscount = async (req, res) => {
       [reviewedBy, notes || null, aId],
     );
 
-    // Notify the requester that their discount was rejected (non-blocking)
     safeAdd(notificationQueue, 'discount-rejected', {
       recipient: approval.requested_by,
       type: 'discount_rejected',
@@ -247,7 +226,6 @@ export const rejectDiscount = async (req, res) => {
   }
 };
 
-// ── GET /approvals/pending ──────────────────────────────────────────
 export const getPendingApprovals = async (req, res) => {
   try {
     const rows = await promiseQuery(

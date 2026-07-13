@@ -2,9 +2,6 @@ import jwt from 'jsonwebtoken';
 
 const JWT_SECRET = process.env.JWT_SECRET || 'telecaller_dev_secret_change_me';
 
-// JWT auth — mirrors the finance module's auth.js so the merge keeps a single
-// pattern. Frontend stores token in localStorage and attaches it as
-// Authorization: Bearer <token>.
 const telecallerAuth = (req, res, next) => {
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
@@ -19,11 +16,6 @@ const telecallerAuth = (req, res, next) => {
   }
 };
 
-// Role-based access control. Usage:
-//   router.post('/some-route', requireRole('manager', 'admin'), handler)
-//   router.get('/sales-only', requireRole('salesperson'), handler)
-//
-// Must be chained AFTER telecallerAuth so req.user is populated.
 export const requireRole = (...allowed) => (req, res, next) => {
   const role = req.user?.role;
   if (!role || !allowed.includes(role)) {

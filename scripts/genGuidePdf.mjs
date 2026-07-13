@@ -1,7 +1,3 @@
-// Markdown -> polished PDF renderer (pdfkit). Reads an assembled markdown file and
-// produces a styled A4 document: cover page, auto-paged table of contents, headings,
-// wrapped tables with shaded headers, bullet/numbered lists, rules, and footers.
-//   node scripts/genGuidePdf.mjs <contentMd> <outPdf> "<Title>" "<Subtitle>"
 import fs from 'fs';
 import PDFDocument from 'pdfkit';
 
@@ -20,7 +16,6 @@ const CW = () => doc.page.width - ML - MR;
 const bottom = () => doc.page.height - MB;
 const toc = [];
 
-// ---- inline rich text: **bold**, `code` ----
 function richRuns(text) {
   const runs = [];
   const re = /(\*\*[^*]+\*\*|`[^`]+`)/g; let last = 0, m;
@@ -46,7 +41,6 @@ function writeRich(text, opts = {}) {
 
 function ensure(h) { if (doc.y + h > bottom()) doc.addPage(); }
 
-// ---- table (auto-sized columns by content weight; compact) ----
 function renderTable(rows) {
   rows = rows.filter((r) => !r.every((c) => /^:?-+:?$/.test(c.trim()) || c.trim() === ''));
   if (!rows.length) return;
@@ -54,8 +48,7 @@ function renderTable(rows) {
   const ncols = Math.max(...rows.map((r) => r.length));
   const fs2 = ncols >= 6 ? 7 : ncols === 5 ? 7.4 : 8;
   const pad = 3.5, x0 = ML, w = CW();
-  // weight each column by the 90th-percentile-ish content length (cap so one huge cell
-  // doesn't dominate), then allocate width proportionally with a sensible minimum.
+
   const wt = new Array(ncols).fill(1);
   for (let c = 0; c < ncols; c++) {
     let sum = 0, n = 0;
@@ -76,7 +69,7 @@ function renderTable(rows) {
     let rowH = 0;
     for (let c = 0; c < ncols; c++) rowH = Math.max(rowH, doc.heightOfString(clean(row[c]), { width: widths[c] - 2 * pad }));
     rowH += 2 * pad;
-    if (doc.y + rowH > bottom()) { doc.addPage(); drawRow(rows[0], 0); } // repeat header on new page
+    if (doc.y + rowH > bottom()) { doc.addPage(); drawRow(rows[0], 0); }
     const y = doc.y;
     if (header) { doc.rect(x0, y, w, rowH).fill(C.primary); doc.fillColor('#FFFFFF'); }
     else { if (ri % 2 === 1) doc.rect(x0, y, w, rowH).fill(C.soft); doc.fillColor(C.dark); }
@@ -89,7 +82,6 @@ function renderTable(rows) {
   doc.moveDown(0.4).fontSize(10.5).font('Helvetica');
 }
 
-// ---- cover ----
 function cover() {
   doc.rect(0, 0, doc.page.width, 200).fill(C.band);
   doc.fillColor('#FFFFFF').font('Helvetica-Bold').fontSize(13).text('CHESA DENTAL CARE', ML, 64, { characterSpacing: 2 });
@@ -104,11 +96,10 @@ function cover() {
   doc.font('Helvetica').fontSize(10.5).fillColor(C.dark);
 }
 
-// ---- render markdown ----
 function render() {
   cover();
-  doc.addPage(); const tocPage = doc.bufferedPageRange().count - 1; // reserve TOC page
-  doc.addPage(); // single content page; H1s now FLOW (no forced page break) so nothing is blank
+  doc.addPage(); const tocPage = doc.bufferedPageRange().count - 1;
+  doc.addPage();
 
   const lines = md.split('\n');
   let i = 0, para = [];
@@ -122,7 +113,7 @@ function render() {
     let line = lines[i];
     const raw = line; line = line.trimEnd();
     if (/^\s*$/.test(line)) { flushPara(); i++; continue; }
-    // table block
+
     if (/^\s*\|/.test(line)) {
       flushPara();
       const tbl = [];
@@ -132,13 +123,13 @@ function render() {
       }
       renderTable(tbl); continue;
     }
-    // headings
+
     let h = line.match(/^(#{1,4})\s+(.*)$/);
     if (h) {
       flushPara();
       const level = h[1].length, txt = h[2].replace(/\*\*/g, '').trim();
       if (level === 1) {
-        // Flow (no forced page break) but keep the heading with the content that follows.
+
         ensure(110); doc.moveDown(0.7);
         const pg = doc.bufferedPageRange().count - 1;
         toc.push({ title: txt, page: pg });
@@ -157,13 +148,13 @@ function render() {
       doc.fillColor(C.dark).font('Helvetica').fontSize(10.5);
       i++; continue;
     }
-    // horizontal rule
+
     if (/^(\s*)(---|\*\*\*|___)\s*$/.test(line)) {
       flushPara(); ensure(14); doc.moveDown(0.2);
       doc.strokeColor(C.rule).lineWidth(0.7).moveTo(ML, doc.y).lineTo(ML + CW(), doc.y).stroke();
       doc.moveDown(0.4); i++; continue;
     }
-    // bullets / numbered
+
     const bul = line.match(/^(\s*)([-*])\s+(.*)$/);
     const num = line.match(/^(\s*)(\d+)\.\s+(.*)$/);
     if (bul || num) {
@@ -181,13 +172,12 @@ function render() {
       doc.x = ML; doc.moveDown(0.12);
       i++; continue;
     }
-    // paragraph accumulation
+
     para.push(line.trim());
     i++;
   }
   flushPara();
 
-  // ---- TOC ----
   doc.switchToPage(tocPage);
   doc.y = MT; doc.x = ML;
   doc.rect(ML, doc.y, CW(), 3).fill(C.h1); doc.moveDown(0.3);
@@ -204,13 +194,12 @@ function render() {
     doc.moveDown(0.55);
   });
 
-  // ---- footers ----
   const range = doc.bufferedPageRange();
   for (let p = range.start; p < range.start + range.count; p++) {
     doc.switchToPage(p);
-    if (p === 0) continue; // skip cover
-    doc.page.margins.bottom = 0; // CRITICAL: footer sits in the margin band; without this,
-    // doc.text below the bottom margin auto-paginates and spawns blank pages.
+    if (p === 0) continue;
+    doc.page.margins.bottom = 0;
+
     const fy = doc.page.height - 38;
     doc.strokeColor(C.rule).lineWidth(0.5).moveTo(ML, fy).lineTo(ML + CW(), fy).stroke();
     doc.font('Helvetica').fontSize(8).fillColor(C.mut);

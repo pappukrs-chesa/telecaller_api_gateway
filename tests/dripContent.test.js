@@ -1,4 +1,3 @@
-// Unit tests for the per-touch drip content plan (P3.1).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -16,7 +15,7 @@ test('channel mix: 1m=4 calls, 3m=4 calls, 6m=2 calls, 24m=4 calls', () => {
   assert.equal(calls('1_month'), 4);
   assert.equal(calls('3_month'), 4);
   assert.equal(calls('6_plus_month'), 2);
-  assert.equal(calls('24_month'), 4); // satisfaction, mid-cycle, replacement warm-up, re-open
+  assert.equal(calls('24_month'), 4);
 });
 
 test('24-month track ends on a call anchor (the replacement re-open → First Contact)', () => {

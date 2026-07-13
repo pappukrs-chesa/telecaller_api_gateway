@@ -1,4 +1,3 @@
-// Unit tests for the WhatsApp 24h care-window guard (P4.7).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 

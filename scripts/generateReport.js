@@ -1,6 +1,3 @@
-// Data-driven PDF renderer for the TeleCaller API test report.
-//   node scripts/generateReport.js <input.json> <output.pdf>
-// Uses pdfkit (already a project dependency). Pure layout — no network/db.
 import fs from 'fs';
 import PDFDocument from 'pdfkit';
 
@@ -11,7 +8,6 @@ if (!inPath || !outPath) {
 }
 const R = JSON.parse(fs.readFileSync(inPath, 'utf8'));
 
-// ── palette ──────────────────────────────────────────────────────────
 const C = {
   ink: '#1a202c', sub: '#4a5568', faint: '#718096', line: '#e2e8f0',
   navy: '#1e293b', brand: '#0f766e', brandLt: '#ccfbf1',
@@ -44,14 +40,12 @@ function chip(label, x, fill, txtColor = C.chipInk) {
   return w;
 }
 
-// ── cover header ─────────────────────────────────────────────────────
 doc.rect(0, 0, PW, 132).fill(C.navy);
 doc.fillColor('#ffffff').font('Helvetica-Bold').fontSize(22).text(R.title, M, 34, { width: CW });
 doc.fillColor('#cbd5e1').font('Helvetica').fontSize(11).text(R.subtitle || '', M, 66, { width: CW });
 doc.fillColor('#94a3b8').fontSize(9).text(R.generatedAt || '', M, 100, { width: CW });
 y = 152;
 
-// ── stats strip ──────────────────────────────────────────────────────
 const stats = R.stats || {};
 const cells = [
   ['Endpoints', String(stats.totalEndpoints ?? '-'), C.navy],
@@ -69,9 +63,8 @@ cells.forEach((c, i) => {
 });
 y += 66;
 
-// ── overall summary ──────────────────────────────────────────────────
 if (R.overallSummary) {
-  doc.roundedRect(M, y, CW, 0); // noop to keep pattern
+  doc.roundedRect(M, y, CW, 0);
   const h = doc.font('Helvetica').fontSize(10).heightOfString(R.overallSummary, { width: CW - 24 });
   need(h + 20);
   doc.roundedRect(M, y, CW, h + 18, 5).fill(C.brandLt);
@@ -87,7 +80,6 @@ function sectionTitle(t) {
   y += 10;
 }
 
-// ── fixes applied ────────────────────────────────────────────────────
 if (R.fixesApplied?.length) {
   sectionTitle('Fixes Applied This Session');
   R.fixesApplied.forEach((f) => {
@@ -102,7 +94,6 @@ if (R.fixesApplied?.length) {
   y += 4;
 }
 
-// ── critical / key bugs ──────────────────────────────────────────────
 if (R.criticalBugs?.length) {
   sectionTitle('Key Defects Found');
   R.criticalBugs.forEach((b) => {
@@ -125,19 +116,18 @@ if (R.criticalBugs?.length) {
   y += 4;
 }
 
-// ── per-area sections ────────────────────────────────────────────────
 if (R.sections?.length) {
   sectionTitle('Area-by-Area Results');
   R.sections.forEach((s) => {
     need(40);
-    // area header row with status chip
+
     doc.fillColor(C.ink).font('Helvetica-Bold').fontSize(11.5).text(s.name, M, y, { width: CW - 90 });
     const stColor = s.status === 'WORKING' ? C.green : s.status === 'PARTIAL' ? C.amber : s.status === 'BROKEN' ? C.red : C.faint;
     const yReset = y;
     y = yReset; chip(s.status || '-', M + CW - 80, stColor);
     y = yReset + 18;
     if (s.summary) { const h = text(s.summary, M, CW, { size: 9, color: C.sub }); y += h + 6; }
-    // rows
+
     (s.rows || []).forEach((r) => {
       const label = `${r.method ? r.method + ' ' : ''}${r.endpoint}`;
       const evid = r.evidence || '';
@@ -147,7 +137,7 @@ if (R.sections?.length) {
       const evH = evid ? doc.font('Helvetica-Oblique').fontSize(8).heightOfString(evid, { width: CW - 70 }) : 0;
       const rowH = Math.max(16, lblH + scH + evH + 6);
       need(rowH + 2);
-      // verdict chip
+
       const vy = y;
       chip(r.verdict || '-', M, verdictColor(r.verdict));
       doc.fillColor(C.ink).font('Helvetica-Bold').fontSize(8.5).text(label, M + 64, y, { width: CW - 70 });
@@ -161,7 +151,6 @@ if (R.sections?.length) {
   });
 }
 
-// ── recommendations ──────────────────────────────────────────────────
 if (R.recommendations?.length) {
   sectionTitle('Prioritised Recommendations');
   R.recommendations.forEach((rec, i) => {
@@ -173,11 +162,10 @@ if (R.recommendations?.length) {
   });
 }
 
-// ── footers (page numbers) ───────────────────────────────────────────
 const range = doc.bufferedPageRange();
 for (let i = range.start; i < range.start + range.count; i++) {
   doc.switchToPage(i);
-  doc.page.margins.bottom = 0; // keep the footer in the margin band without forcing a new page
+  doc.page.margins.bottom = 0;
   doc.fillColor(C.faint).font('Helvetica').fontSize(8)
     .text(`${R.footer || 'TeleCaller CRM — API Test Report'}   ·   Page ${i + 1} of ${range.count}`,
       M, doc.page.height - 38, { width: CW, align: 'center', lineBreak: false });

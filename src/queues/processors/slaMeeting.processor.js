@@ -1,16 +1,3 @@
-// SLA Meeting processor — checks physical meeting SLA breaches.
-//
-// Two SLAs run per physical meeting:
-//   1. Meeting Summary upload — 6h after meeting_at
-//   2. Quotation creation     — 12h after meeting_at
-//
-// When a breach is detected:
-//   - The corresponding flag is set on meeting_records (sla_summary_breached / sla_quote_breached)
-//   - For quotation breach: lead_extensions.crm_locked = TRUE (blocks all CRM actions)
-//
-// This processor runs as a repeatable BullMQ job (every 2 minutes).
-// It scans for meetings that have passed their SLA windows.
-
 const SUMMARY_SLA_HOURS = 6;
 const QUOTE_SLA_HOURS = 12;
 
@@ -20,10 +7,7 @@ const promiseQuery = (pool, sql, params = []) =>
   });
 
 export default async function processSlaChecks(job) {
-  // The processor needs access to the DB pool. It's passed via job.data.db
-  // when enqueued from the scheduler, OR we read it from the global app context.
-  // Since BullMQ workers can't easily access Express middleware, we use a module-level
-  // reference set during app startup.
+
   const db = globalThis.__telecallerDb;
   if (!db) {
     console.warn('[SLA] No DB pool available — skipping SLA check');
@@ -31,11 +15,7 @@ export default async function processSlaChecks(job) {
   }
 
   try {
-    // ── 1. Meeting Summary SLA (6h) ──────────────────────────────────
-    // Find physical meetings where:
-    //   - meeting_at + 6h < NOW()
-    //   - meeting_summary_url IS NULL (not uploaded yet)
-    //   - sla_summary_breached = FALSE (not already flagged)
+
     const summaryBreaches = await promiseQuery(
       db,
       `SELECT id, opportunity_doc_entry
@@ -54,7 +34,7 @@ export default async function processSlaChecks(job) {
         [row.id],
       );
       console.log(`[SLA] Summary SLA breached: meeting ${row.id}, opp ${row.opportunity_doc_entry}`);
-      // Create notification for assigned salesperson
+
       const [ext] = await promiseQuery(db,
         'SELECT assigned_to FROM lead_extensions WHERE opportunity_doc_entry = ?',
         [row.opportunity_doc_entry]);
@@ -68,11 +48,6 @@ export default async function processSlaChecks(job) {
       }
     }
 
-    // ── 2. Quotation SLA (12h) + CRM Lock ────────────────────────────
-    // Find physical meetings where:
-    //   - meeting_at + 12h < NOW()
-    //   - quotation_id IS NULL (no quote created)
-    //   - sla_quote_breached = FALSE (not already flagged)
     const quoteBreaches = await promiseQuery(
       db,
       `SELECT id, opportunity_doc_entry
@@ -90,7 +65,7 @@ export default async function processSlaChecks(job) {
         'UPDATE meeting_records SET sla_quote_breached = TRUE WHERE id = ?',
         [row.id],
       );
-      // Lock the CRM for this lead
+
       await promiseQuery(
         db,
         `UPDATE lead_extensions
@@ -100,7 +75,7 @@ export default async function processSlaChecks(job) {
         [row.opportunity_doc_entry],
       );
       console.log(`[SLA] Quote SLA breached + CRM locked: meeting ${row.id}, opp ${row.opportunity_doc_entry}`);
-      // Notify both assigned person and managers
+
       const [ext2] = await promiseQuery(db,
         'SELECT assigned_to FROM lead_extensions WHERE opportunity_doc_entry = ?',
         [row.opportunity_doc_entry]);
@@ -120,6 +95,6 @@ export default async function processSlaChecks(job) {
     }
   } catch (err) {
     console.error('[SLA] Processor error:', err.message);
-    throw err; // let BullMQ handle retry
+    throw err;
   }
 }

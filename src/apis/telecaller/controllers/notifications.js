@@ -1,19 +1,8 @@
-// In-app notifications — Phase 7.
-//
-// Endpoints:
-//   GET    /notifications           — list for current user (paginated, newest first)
-//   GET    /notifications/count     — unread count
-//   PUT    /notifications/:id/read  — mark single as read
-//   PUT    /notifications/read-all  — mark all as read
-//
-// Other controllers/processors create notifications via createNotification().
-
 const promiseQuery = (pool, sql, params = []) =>
   new Promise((resolve, reject) => {
     pool.query(sql, params, (err, rows) => (err ? reject(err) : resolve(rows)));
   });
 
-// ── Helper: create a notification (used by other modules) ────────────
 export async function createNotification(pool, { recipient, type, title, body, link }) {
   if (!recipient || !type || !title) return null;
   try {
@@ -29,7 +18,6 @@ export async function createNotification(pool, { recipient, type, title, body, l
   }
 }
 
-// ── GET /notifications ──────────────────────────────────────────────
 export const getNotifications = async (req, res) => {
   const username = req.user?.username;
   if (!username) return res.status(401).json({ success: false, message: 'Not authenticated' });
@@ -49,7 +37,6 @@ export const getNotifications = async (req, res) => {
   }
 };
 
-// ── GET /notifications/count ────────────────────────────────────────
 export const getUnreadCount = async (req, res) => {
   const username = req.user?.username;
   if (!username) return res.status(401).json({ success: false, message: 'Not authenticated' });
@@ -66,7 +53,6 @@ export const getUnreadCount = async (req, res) => {
   }
 };
 
-// ── PUT /notifications/:id/read ─────────────────────────────────────
 export const markRead = async (req, res) => {
   const nId = Number(req.params.id);
   if (!Number.isInteger(nId)) {
@@ -88,7 +74,6 @@ export const markRead = async (req, res) => {
   }
 };
 
-// ── PUT /notifications/read-all ─────────────────────────────────────
 export const markAllRead = async (req, res) => {
   const username = req.user?.username;
   if (!username) return res.status(401).json({ success: false, message: 'Not authenticated' });

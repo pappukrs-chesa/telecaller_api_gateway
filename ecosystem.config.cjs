@@ -1,14 +1,3 @@
-// PM2 process file for the Telecaller API gateway (production).
-//
-//   pm2 start ecosystem.config.cjs        # start
-//   pm2 reload telecaller_api_gateway     # zero-downtime reload after a deploy
-//   pm2 restart telecaller_api_gateway    # hard restart (use after .env changes)
-//   pm2 logs telecaller_api_gateway       # tail logs
-//   pm2 save                              # persist across reboots (with pm2 startup)
-//
-// NOTE: .cjs extension is intentional — package.json is "type":"module" (ESM),
-// but PM2 config files must be CommonJS (module.exports), so .cjs forces CJS.
-// Run `mkdir -p logs` once in the project root for the log paths below.
 
 module.exports = {
   apps: [

@@ -1,13 +1,3 @@
-// Targeted cleanup — removes ONLY test-tagged demo leads and everything that
-// references them, across every table that has an opportunity_doc_entry column.
-// Unlike `npm run cleanup` (which TRUNCATEs all telecaller tables), this keeps
-// your other staging data intact.
-//
-//   npm run cleanup:leads              # delete all [TELECALLER-TEST] leads
-//   node scripts/cleanupDemoLeads.mjs 990711 990712   # delete specific opps
-//
-// Safe: refuses to run unless TEST_MODE=true and the schema looks like test/staging.
-
 import dotenv from 'dotenv';
 dotenv.config();
 import mysql from 'mysql2/promise';
@@ -32,7 +22,6 @@ const conn = await mysql.createConnection({
   password: process.env.DB_PASSWORD, database: dbName, multipleStatements: true,
 });
 
-// 1. Resolve which opportunity_doc_entry values to delete.
 let opps = argOpps;
 if (!opps.length) {
   const [rows] = await conn.query(
@@ -50,8 +39,6 @@ if (!opps.length) {
 }
 console.log(`Deleting ${opps.length} lead(s): ${opps.join(', ')}`);
 
-// 2. Special-case: quotation_line_items keys on quotation_id, not the opp.
-//    Remove its rows first so we don't orphan them when quotations go.
 const [quotes] = await conn.query(
   'SELECT id FROM quotations WHERE opportunity_doc_entry IN (?)', [opps],
 ).catch(() => [[]]);
@@ -61,13 +48,12 @@ if (quoteIds.length) {
   console.log(`  quotation_line_items: ${r.affectedRows}`);
 }
 
-// 3. Find every table in this schema that has an opportunity_doc_entry column.
 const [tblRows] = await conn.query(
   `SELECT DISTINCT TABLE_NAME FROM information_schema.COLUMNS
     WHERE TABLE_SCHEMA = ? AND COLUMN_NAME = 'opportunity_doc_entry'`,
   [dbName],
 );
-// Delete children first, lead_extensions LAST (it's the parent).
+
 const tables = tblRows
   .map((t) => t.TABLE_NAME)
   .filter((t) => t !== 'lead_extensions')

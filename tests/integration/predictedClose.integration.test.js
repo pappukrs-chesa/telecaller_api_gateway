@@ -1,9 +1,3 @@
-// Integration: predicted-close provenance against the real staging DB.
-//   • enterDripForLead AUTO-SETS the predicted close from the track (source=auto_track).
-//   • writePredictedClose enforces precedence drip_confirmed > manual > auto_track, so a
-//     weaker source can never clobber a stronger one.
-//   • deriveAutoClose projects a date from the active drip (precise) or the timeline bucket.
-// SAP pushes are gated/off in the test env, so nothing leaves the box. Assigned ids: 992240-1.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { pool, q, seedLead, cleanupLeads, closeAll } from '../helpers/db.mjs';
@@ -11,8 +5,8 @@ import { withTransaction } from '../../src/utils/withTransaction.js';
 import { enterDripForLead, deriveAutoClose } from '../../src/apis/telecaller/controllers/drip.js';
 import { writePredictedClose } from '../../src/utils/predictedClose.js';
 
-const DRIP_ID = 992240;   // enters a 3-month drip → auto_track, then walk the precedence ladder
-const TL_ID = 992241;     // timeline only, no drip → deriveAutoClose falls back to the bucket
+const DRIP_ID = 992240;
+const TL_ID = 992241;
 const run = (sql, params) => q(sql, params);
 const YMD = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -75,11 +69,11 @@ test('nothing (manual or auto) can clobber a drip_confirmed date', async () => {
 });
 
 test('deriveAutoClose projects from the active drip (precise)', async () => {
-  const date = await deriveAutoClose(run, DRIP_ID); // DRIP_ID has an active 3-month drip
+  const date = await deriveAutoClose(run, DRIP_ID);
   assert.match(String(date), YMD);
 });
 
 test('deriveAutoClose falls back to the timeline bucket when no drip', async () => {
-  const date = await deriveAutoClose(run, TL_ID); // timeline 6_plus_months, no drip
+  const date = await deriveAutoClose(run, TL_ID);
   assert.match(String(date), YMD);
 });
