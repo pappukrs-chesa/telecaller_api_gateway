@@ -10,7 +10,9 @@
     "migrate": "node scripts/runMigrations.js",
     "seed:user": "node scripts/seedTestUser.js",
     "seed:drip": "node scripts/seedDripContent.mjs",
+    "seed:lead": "node scripts/seedDemoLead.mjs",
     "cleanup": "node scripts/cleanup.js",
+    "cleanup:leads": "node scripts/cleanupDemoLeads.mjs",
     "test": "node --test --test-force-exit"
   },
   "dependencies": {
