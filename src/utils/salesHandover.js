@@ -4,6 +4,7 @@ import { pushStageToSap } from './sapStageSync.js';
 import { notificationQueue, safeAdd } from '../queues/index.js';
 
 const BASE_URL = process.env.BASE_URL;
+const SALES_DB = (process.env.SALES_DB || 'chesaden_aca').replace(/[^a-zA-Z0-9_]/g, '');
 const SALES_ROLES = ['sale_staff', 'coordinator', 'sale_head'];
 
 const q = (db, sql, params = []) =>
@@ -14,15 +15,21 @@ export async function performHandover(db, { oppId, salesUsername, fromUser, stag
 
   const [salesUser] = await q(
     db,
-    'SELECT username, role, sap_employee_id, sales_person_code FROM login WHERE username = ? AND active = 1',
+    `SELECT ss.EmployeeCode AS sales_person_code,
+            COALESCE(MAX(esm.employeeid), ss.id) AS sap_employee_id,
+            ss.bname AS name, ss.sub_role AS role
+       FROM \`${SALES_DB}\`.sale_staff ss
+       LEFT JOIN \`${SALES_DB}\`.employee_state_mapping esm ON esm.salespersoncode = ss.EmployeeCode
+      WHERE ss.EmployeeCode = ? AND ss.is_active = 1
+      GROUP BY ss.EmployeeCode, ss.id, ss.bname, ss.sub_role LIMIT 1`,
     [salesUsername],
   );
-  if (!salesUser) return { ok: false, status: 404, message: `Sales user '${salesUsername}' not found` };
+  if (!salesUser) return { ok: false, status: 404, message: `Sales employee (code ${salesUsername}) not found` };
   if (!SALES_ROLES.includes(salesUser.role)) {
-    return { ok: false, status: 422, message: `User '${salesUsername}' is not a sales role (got '${salesUser.role}') — must be one of: ${SALES_ROLES.join(', ')}` };
+    return { ok: false, status: 422, message: `Employee '${salesUser.name}' is not a sales role (got '${salesUser.role}')` };
   }
   if (!salesUser.sales_person_code || !salesUser.sap_employee_id) {
-    return { ok: false, status: 422, message: `Sales user '${salesUsername}' has no linked SAP SalesPersonCode/EmployeeID — cannot route the opportunity` };
+    return { ok: false, status: 422, message: `Sales employee '${salesUser.name}' has no SAP SalesPersonCode/EmployeeID — cannot route the opportunity` };
   }
 
   let sapSynced = true;
@@ -47,14 +54,14 @@ export async function performHandover(db, { oppId, salesUsername, fromUser, stag
     `UPDATE lead_extensions
         SET assigned_to = ?, stage = ?, handoff_from = COALESCE(?, assigned_to), handed_off_at = NOW()
       WHERE opportunity_doc_entry = ?`,
-    [salesUsername, stage, fromUser || null, oppId],
+    [salesUser.name, stage, fromUser || null, oppId],
   );
   if (!upd.affectedRows) return { ok: false, status: 404, message: 'Lead not found' };
 
   pushStageToSap(oppId, stage);
 
   safeAdd(notificationQueue, 'lead-handover', {
-    recipient: salesUsername,
+    recipient: salesUser.name,
     type: 'lead_handover',
     title: 'New lead handed to you',
     body: `Lead #${oppId} was handed over to you by ${fromUser || 'telecaller'}.`,

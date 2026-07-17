@@ -1,5 +1,6 @@
 const SUMMARY_SLA_HOURS = 6;
 const QUOTE_SLA_HOURS = 12;
+const QUOTE_SLA_LOCK = String(process.env.QUOTE_SLA_LOCK || 'false').toLowerCase() === 'true';
 
 const promiseQuery = (pool, sql, params = []) =>
   new Promise((resolve, reject) => {
@@ -66,26 +67,29 @@ export default async function processSlaChecks(job) {
         [row.id],
       );
 
-      await promiseQuery(
-        db,
-        `UPDATE lead_extensions
-         SET crm_locked = TRUE,
-             crm_locked_reason = 'Quotation SLA breached — quote not created within 12h of physical meeting'
-         WHERE opportunity_doc_entry = ?`,
-        [row.opportunity_doc_entry],
-      );
-      console.log(`[SLA] Quote SLA breached + CRM locked: meeting ${row.id}, opp ${row.opportunity_doc_entry}`);
+      if (QUOTE_SLA_LOCK) {
+        await promiseQuery(
+          db,
+          `UPDATE lead_extensions
+           SET crm_locked = TRUE,
+               crm_locked_reason = 'Quotation SLA breached — quote not created within 12h of physical meeting'
+           WHERE opportunity_doc_entry = ?`,
+          [row.opportunity_doc_entry],
+        );
+      }
+      console.log(`[SLA] Quote SLA breached: meeting ${row.id}, opp ${row.opportunity_doc_entry}${QUOTE_SLA_LOCK ? ' + CRM locked' : ' (reminder only)'}`);
 
       const [ext2] = await promiseQuery(db,
         'SELECT assigned_to FROM lead_extensions WHERE opportunity_doc_entry = ?',
         [row.opportunity_doc_entry]);
       if (ext2?.assigned_to) {
+        const title = QUOTE_SLA_LOCK ? 'Quotation SLA Breached — CRM Locked' : 'Quotation still pending';
+        const body = QUOTE_SLA_LOCK
+          ? `Quotation for lead #${row.opportunity_doc_entry} was not created within 12 hours. CRM actions are locked.`
+          : `Reminder: the quotation for lead #${row.opportunity_doc_entry} is still pending after the physical meeting. Please send it when you're able.`;
         await promiseQuery(db,
           `INSERT INTO notifications (recipient, type, title, body, link) VALUES (?, 'sla_breach', ?, ?, ?)`,
-          [ext2.assigned_to,
-           `Quotation SLA Breached — CRM Locked`,
-           `Quotation for lead #${row.opportunity_doc_entry} was not created within 12 hours. CRM actions are locked.`,
-           `/lead/${row.opportunity_doc_entry}`]);
+          [ext2.assigned_to, title, body, `/lead/${row.opportunity_doc_entry}`]);
       }
     }
 
