@@ -38,6 +38,7 @@ import {
 } from '../controllers/discountApproval.js';
 import { closeLead, getClosureRecord } from '../controllers/closure.js';
 import { handoverToSales, getSalesPipeline, listSalesUsers } from '../controllers/handover.js';
+import { salesOutcome } from '../controllers/salesOutcome.js';
 import { getDashboardAnalytics, getFlowOversight, getReconciliation } from '../controllers/analytics.js';
 import { getNotifications, getUnreadCount, markRead, markAllRead } from '../controllers/notifications.js';
 import { streamConversations } from '../controllers/stream.js';
@@ -49,6 +50,8 @@ router.get('/ping', (req, res) => res.json({ ok: true, module: 'telecaller' }));
 
 router.get('/webhooks/whatsapp', whatsappWebhookVerify);
 router.post('/webhooks/whatsapp', verifyWhatsappSignature, whatsappWebhookHandler);
+
+router.post('/leads/:id/sales-outcome', salesOutcome);
 
 const tokenFromQuery = (req, _res, next) => {
   if (!req.headers.authorization && typeof req.query.token === 'string' && req.query.token) {

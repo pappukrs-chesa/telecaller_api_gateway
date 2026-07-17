@@ -7,6 +7,7 @@ import { createZoomMeeting, updateZoomMeeting } from '../../../utils/zoomClient.
 import { sapRequest } from '../../../utils/SapLogin.js';
 import { TELECALLER_SAP_DB } from '../../../config/apiConfigSetup.js';
 import { performHandover } from '../../../utils/salesHandover.js';
+import { pushHandoverToSales } from '../../../utils/pushHandover.js';
 import { createDesignerFeeLink, DESIGNER_FEE_AMOUNT } from '../../../services/paymentLink.js';
 
 const BASE_URL = process.env.BASE_URL;
@@ -420,6 +421,17 @@ export const schedulePhysicalMeeting = async (req, res) => {
 
     await promiseQuery(
       req.db.telecaller,
+      'UPDATE meeting_records SET assigned_salesperson = ? WHERE id = ?',
+      [handover.salesUser?.name || salesUsername, result.insertId],
+    ).catch(() => {});
+
+    pushHandoverToSales(req.db.telecaller, {
+      oppId, meetingAt, location, clinicAddress: address,
+      salesUser: handover.salesUser, handedOverBy: req.user?.username,
+    }).catch(() => {});
+
+    await promiseQuery(
+      req.db.telecaller,
       `UPDATE lead_extensions SET first_call_route = 'physical_meeting' WHERE opportunity_doc_entry = ?`,
       [oppId],
     ).catch(() => {});
@@ -482,7 +494,7 @@ export const schedulePhysicalMeeting = async (req, res) => {
         : 'Physical meeting scheduled — SAP ownership assignment failed, retry later',
       data: {
         meetingId: result.insertId,
-        assignedSalesperson: salesUsername,
+        assignedSalesperson: handover.salesUser?.name || salesUsername,
         sapSynced: handover.sapSynced,
         event: 'lead.handoff_to_sales',
         meetingWhatsApp,
